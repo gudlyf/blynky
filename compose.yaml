@@ -56,6 +56,7 @@ services:
     # and stills, so a restart reuses the session instead of asking for the
     # 2FA code again. Bind-mounted rather than a named volume so the captures
     # stay browsable from the host; ./data is already gitignored.
+    # HOST_DATA_DIR in .env puts it somewhere else, such as another disk.
     #
     # Nothing prunes this. The library keeps every clip and still ever
     # captured, so expect the host directory to grow without bound.
