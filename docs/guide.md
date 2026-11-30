@@ -1048,7 +1048,8 @@ checkouts still build: don't delete those tags.
 
 ### Persistence
 
-`./data` is bind-mounted to `/data`, and `CREDFILE` points inside it, so the
+`./data` (or `HOST_DATA_DIR`, if set) is bind-mounted to `/data`, and
+`CREDFILE` points inside it, so the
 token file survives `docker compose down` and a restart does not send you back
 to the sign-in panel. Clips and stills land there too, and stay readable from
 the host — that is why it is a bind mount rather than a named volume.
@@ -1059,6 +1060,12 @@ rather than authenticating a second time:
 ```bash
 cp .blink_creds.json data/
 ```
+
+To keep the archive somewhere else, such as a larger disk or a NAS share, set
+`HOST_DATA_DIR` in `.env` to that directory. A relative path is taken from the
+directory `compose.yaml` is in. Move what is already in `./data` across
+with the container stopped, the token file included, or it will ask you to
+sign in again.
 
 ### Configuration under compose
 
@@ -1080,6 +1087,7 @@ described in [Reaching it from other devices](#reaching-it-from-other-devices)
 | --- | --- | --- |
 | `BIND_ADDR` | `127.0.0.1` | Host interface the port is published on |
 | `HOST_PORT` | `8080` | Host port |
+| `HOST_DATA_DIR` | `./data` | Host directory mounted at `/data` |
 
 So `tailscale serve` works unchanged against the default, as a service
 (`--service=svc:blynky --https=443 127.0.0.1:8080`) or on the machine's own
