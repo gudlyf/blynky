@@ -14,35 +14,22 @@ from . import config
 
 _LOGGER = logging.getLogger(__name__)
 
-# Active vision provider endpoint, headers, model and pause, with Gemini overrides.
-_ENDPOINT = f"{config.OLLAMA_URL.rstrip('/')}/chat/completions"
-_HEADERS: dict[str, str] = {}
-_MODEL = config.OLLAMA_MODEL
-_PAUSE = config.PROVIDER_PAUSE
-
-# config refuses to start without GEMINI_API_KEY when Gemini is chosen.
-if config.VISION_PROVIDER == "gemini":
-    _ENDPOINT = f"{config.GEMINI_URL.rstrip('/')}/chat/completions"
-    _MODEL = config.GEMINI_MODEL
-    _HEADERS["Authorization"] = f"Bearer {config.GEMINI_API_KEY}"
-    if config.GEMINI_PAUSE is not None:
-        _PAUSE = config.GEMINI_PAUSE
-
 # Track the timestamp of the last request to pace calls across the process.
 _last_request_time = 0.0
 _pacer_lock = asyncio.Lock()
 
 
 async def _pace():
-    """Ensure at least _PAUSE seconds elapsed since last call."""
-    if _PAUSE <= 0:
+    """Ensure at least config.VISION_PAUSE seconds elapsed since last call."""
+    pause = config.VISION_PAUSE
+    if pause <= 0:
         return
     global _last_request_time
     async with _pacer_lock:
         now = time.monotonic()
         elapsed = now - _last_request_time
-        if elapsed < _PAUSE:
-            await asyncio.sleep(_PAUSE - elapsed)
+        if elapsed < pause:
+            await asyncio.sleep(pause - elapsed)
         _last_request_time = time.monotonic()
 
 
@@ -60,8 +47,19 @@ def _retry_delay(response_headers, attempt):
     return base + jitter
 
 
-async def _post_chat(session, endpoint, headers, body, timeout):
+async def _post_chat(session, messages, timeout):
     """Post chat request with rate-limiting pacing and retry on 429/503."""
+    endpoint = f"{config.VISION_URL.rstrip('/')}/chat/completions"
+    headers = (
+        {"Authorization": f"Bearer {config.VISION_API_KEY}"}
+        if config.VISION_API_KEY
+        else {}
+    )
+    body = {
+        "model": config.VISION_MODEL,
+        "max_tokens": config.MAX_TOKENS,
+        "messages": messages,
+    }
     max_retries = config.VISION_MAX_RETRIES
 
     for attempt in range(max_retries + 1):
@@ -392,17 +390,13 @@ async def identify(session, images, gallery):
     content.extend(_encode(payload) for payload in images)
     content.append({"type": "text", "text": config.IDENTIFY_PROMPT})
 
-    body = {
-        "model": _MODEL,
-        "max_tokens": config.MAX_TOKENS,
-        "messages": [
-            {"role": "system", "content": config.IDENTIFY_SYSTEM_PROMPT},
-            {"role": "user", "content": content},
-        ],
-    }
+    messages = [
+        {"role": "system", "content": config.IDENTIFY_SYSTEM_PROMPT},
+        {"role": "user", "content": content},
+    ]
 
     response, text = await _post_chat(
-        session, _ENDPOINT, _HEADERS, body, timeout=config.IDENTIFY_TIMEOUT
+        session, messages, timeout=config.IDENTIFY_TIMEOUT
     )
     if response is None or response.status != 200 or not text:
         return None
@@ -431,17 +425,13 @@ async def describe(session, images):
     content = [{"type": "text", "text": config.PROMPT}]
     content.extend(_encode(payload) for payload in images)
 
-    body = {
-        "model": _MODEL,
-        "max_tokens": config.MAX_TOKENS,
-        "messages": [
-            {"role": "system", "content": config.SYSTEM_PROMPT},
-            {"role": "user", "content": content},
-        ],
-    }
+    messages = [
+        {"role": "system", "content": config.SYSTEM_PROMPT},
+        {"role": "user", "content": content},
+    ]
 
     response, text = await _post_chat(
-        session, _ENDPOINT, _HEADERS, body, timeout=config.VISION_TIMEOUT
+        session, messages, timeout=config.VISION_TIMEOUT
     )
     if response is None or response.status != 200 or not text:
         return None
@@ -509,20 +499,16 @@ async def summarize_day(session, camera, day, lines, group=None):
         f"{'they' if group else 'it'} recorded, in order:\n"
     )
     prompt = config.DAILY_GROUP_PROMPT if group else config.DAILY_PROMPT
-    body = {
-        "model": _MODEL,
-        "max_tokens": config.MAX_TOKENS,
-        "messages": [
-            {"role": "system", "content": config.DAILY_SYSTEM_PROMPT},
-            {
-                "role": "user",
-                "content": heading + "\n".join(lines) + "\n\n" + prompt,
-            },
-        ],
-    }
+    messages = [
+        {"role": "system", "content": config.DAILY_SYSTEM_PROMPT},
+        {
+            "role": "user",
+            "content": heading + "\n".join(lines) + "\n\n" + prompt,
+        },
+    ]
 
     response, text = await _post_chat(
-        session, _ENDPOINT, _HEADERS, body, timeout=config.VISION_TIMEOUT
+        session, messages, timeout=config.VISION_TIMEOUT
     )
     if response is None or response.status != 200 or not text:
         return None

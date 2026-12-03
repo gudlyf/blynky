@@ -125,10 +125,13 @@ Every setting is an environment variable, and all of them are optional. Put them
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `VISION_PROVIDER` | `ollama` | Vision provider: `ollama` or `gemini` |
+| `VISION_PROVIDER` | `ollama` | Vision provider: `ollama`, `gemini`, or `openai-compatible` |
 | `OLLAMA_URL` | `http://localhost:11434/v1` | OpenAI-compatible Ollama endpoint |
 | `OLLAMA_MODEL` | `gemma4:e4b` | Vision model for Ollama; any vision-capable model works. A `:cloud` model sends the frames to Ollama's servers. See [Choosing a model](docs/guide.md#choosing-a-model) |
 | `PROVIDER_PAUSE` | `0` | Minimum seconds between requests to vision provider |
+| `PROVIDER_URL` | unset | OpenAI-compatible base URL (required when `VISION_PROVIDER` is `openai-compatible`) |
+| `PROVIDER_MODEL` | unset | Vision model name (required when `VISION_PROVIDER` is `openai-compatible`) |
+| `PROVIDER_API_KEY` | unset | Bearer API key for `openai-compatible` providers (optional for unauthenticated local servers) |
 | `GEMINI_API_KEY` | unset | Google Gemini API key |
 | `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Gemini model name |
 | `GEMINI_URL` | `https://generativelanguage.googleapis.com/v1beta/openai` | Gemini OpenAI-compatible base URL |

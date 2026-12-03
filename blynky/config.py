@@ -20,8 +20,8 @@ if os.environ.get("TZ", "").strip() and hasattr(time, "tzset"):
     time.tzset()
 
 
-def _number(name, default, kind, noun):
-    raw = os.environ.get(name, "").strip()
+def _number(name, default, kind, noun, env=os.environ):
+    raw = env.get(name, "").strip()
     if not raw:
         return default
     try:
@@ -31,12 +31,12 @@ def _number(name, default, kind, noun):
         raise SystemExit(f"{name} must be {noun}, not {raw!r}.") from None
 
 
-def _int(name, default):
-    return _number(name, default, int, "a whole number")
+def _int(name, default, env=os.environ):
+    return _number(name, default, int, "a whole number", env)
 
 
-def _float(name, default):
-    return _number(name, default, float, "a number")
+def _float(name, default, env=os.environ):
+    return _number(name, default, float, "a number", env)
 
 
 CREDFILE = os.environ.get("CREDFILE", str(ROOT / ".blink_creds.json"))
@@ -54,29 +54,48 @@ POLL_SECONDS = max(60, _int("POLL_SECONDS", 60))
 HOST = os.environ.get("HOST", "127.0.0.1")
 PORT = _int("PORT", 8080)
 
-# Provider for the vision model: "ollama" (default) or "gemini".
-VISION_PROVIDER = os.environ.get("VISION_PROVIDER", "ollama").lower()
-GEMINI_API_KEY = os.environ.get("GEMINI_API_KEY", "")
-if VISION_PROVIDER == "gemini" and not GEMINI_API_KEY:
-    raise SystemExit("GEMINI_API_KEY is required when VISION_PROVIDER is gemini.")
+def _require_vision(value, name):
+    if not value:
+        raise SystemExit(
+            f"{name} is required when VISION_PROVIDER is {VISION_PROVIDER}."
+        )
 
-PROVIDER_PAUSE = _float("PROVIDER_PAUSE", 0)
 
-OLLAMA_URL = os.environ.get("OLLAMA_URL", "http://localhost:11434/v1")
-# Google's Gemma 4 at its 4B-effective size: a vision model that runs on
-# Ollama itself, about 6.5 GB to pull. A model tagged :cloud would run on
-# Ollama's servers instead, and every frame would leave this machine - fine
-# if chosen, but not something a default should do.
-OLLAMA_MODEL = os.environ.get("OLLAMA_MODEL", "gemma4:e4b")
+VISION_PROVIDER = os.environ.get("VISION_PROVIDER", "").strip().lower() or "ollama"
+VISION_PAUSE = _float("PROVIDER_PAUSE", 0)
+VISION_API_KEY = ""
 
-GEMINI_MODEL = os.environ.get("GEMINI_MODEL", "gemini-3.5-flash-lite")
-GEMINI_URL = os.environ.get(
-    "GEMINI_URL", "https://generativelanguage.googleapis.com/v1beta/openai"
-)
-GEMINI_PAUSE = _float("GEMINI_PAUSE", None)
-
-# Active vision model name for reporting in UI and diagnostics.
-VISION_MODEL = GEMINI_MODEL if VISION_PROVIDER == "gemini" else OLLAMA_MODEL
+if VISION_PROVIDER == "ollama":
+    VISION_URL = (os.environ.get("OLLAMA_URL") or "http://localhost:11434/v1").strip()
+    # Google's Gemma 4 at its 4B-effective size: a vision model that runs on
+    # Ollama itself, about 6.5 GB to pull. A model tagged :cloud would run on
+    # Ollama's servers instead, and every frame would leave this machine - fine
+    # if chosen, but not something a default should do.
+    VISION_MODEL = (os.environ.get("OLLAMA_MODEL") or "gemma4:e4b").strip()
+elif VISION_PROVIDER == "gemini":
+    VISION_URL = (
+        os.environ.get("GEMINI_URL")
+        or "https://generativelanguage.googleapis.com/v1beta/openai"
+    ).strip()
+    VISION_MODEL = (
+        os.environ.get("GEMINI_MODEL") or "gemini-3.5-flash-lite"
+    ).strip()
+    VISION_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
+    _gemini_pause = _float("GEMINI_PAUSE", None)
+    if _gemini_pause is not None:
+        VISION_PAUSE = _gemini_pause
+    _require_vision(VISION_API_KEY, "GEMINI_API_KEY")
+elif VISION_PROVIDER == "openai-compatible":
+    VISION_URL = os.environ.get("PROVIDER_URL", "").strip()
+    VISION_MODEL = os.environ.get("PROVIDER_MODEL", "").strip()
+    VISION_API_KEY = os.environ.get("PROVIDER_API_KEY", "").strip()
+    _require_vision(VISION_URL, "PROVIDER_URL")
+    _require_vision(VISION_MODEL, "PROVIDER_MODEL")
+else:
+    raise SystemExit(
+        "VISION_PROVIDER must be one of ollama, gemini, openai-compatible, "
+        f"not {VISION_PROVIDER!r}."
+    )
 
 MAX_FRAMES = _int("MAX_FRAMES", 4)
 # Reasoning models spend tokens thinking before they answer, so this needs
