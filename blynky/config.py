@@ -20,8 +20,8 @@ if os.environ.get("TZ", "").strip() and hasattr(time, "tzset"):
     time.tzset()
 
 
-def _number(name, default, kind, noun, env=os.environ):
-    raw = env.get(name, "").strip()
+def _number(name, default, kind, noun):
+    raw = os.environ.get(name, "").strip()
     if not raw:
         return default
     try:
@@ -31,12 +31,12 @@ def _number(name, default, kind, noun, env=os.environ):
         raise SystemExit(f"{name} must be {noun}, not {raw!r}.") from None
 
 
-def _int(name, default, env=os.environ):
-    return _number(name, default, int, "a whole number", env)
+def _int(name, default):
+    return _number(name, default, int, "a whole number")
 
 
-def _float(name, default, env=os.environ):
-    return _number(name, default, float, "a number", env)
+def _float(name, default):
+    return _number(name, default, float, "a number")
 
 
 CREDFILE = os.environ.get("CREDFILE", str(ROOT / ".blink_creds.json"))
