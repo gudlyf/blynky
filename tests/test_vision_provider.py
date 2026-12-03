@@ -45,9 +45,9 @@ def _reload_config(monkeypatch, env):
         "GEMINI_URL",
         "GEMINI_MODEL",
         "GEMINI_API_KEY",
-        "PROVIDER_URL",
-        "PROVIDER_MODEL",
-        "PROVIDER_API_KEY",
+        "OPENAI_COMPAT_URL",
+        "OPENAI_COMPAT_MODEL",
+        "OPENAI_COMPAT_API_KEY",
     ):
         monkeypatch.setenv(key, "")
     for key, value in env.items():
@@ -116,9 +116,9 @@ def test_resolve_vision_provider_openai_compatible_with_key(monkeypatch):
         monkeypatch,
         {
             "VISION_PROVIDER": "openai-compatible",
-            "PROVIDER_URL": "https://api.groq.com/openai/v1",
-            "PROVIDER_MODEL": "qwen/qwen3.8-27b",
-            "PROVIDER_API_KEY": "gsk_test",
+            "OPENAI_COMPAT_URL": "https://api.groq.com/openai/v1",
+            "OPENAI_COMPAT_MODEL": "qwen/qwen3.8-27b",
+            "OPENAI_COMPAT_API_KEY": "gsk_test",
             "PROVIDER_PAUSE": "2.0",
         },
     )
@@ -136,8 +136,8 @@ def test_resolve_vision_provider_openai_compatible_without_key(monkeypatch):
         monkeypatch,
         {
             "VISION_PROVIDER": "openai-compatible",
-            "PROVIDER_URL": "http://localhost:8000/v1",
-            "PROVIDER_MODEL": "local-vl",
+            "OPENAI_COMPAT_URL": "http://localhost:8000/v1",
+            "OPENAI_COMPAT_MODEL": "local-vl",
         },
     )
     assert _resolved() == {
@@ -153,12 +153,15 @@ def test_resolve_vision_provider_openai_compatible_without_key(monkeypatch):
     ("missing", "env"),
     [
         (
-            "PROVIDER_URL",
-            {"VISION_PROVIDER": "openai-compatible", "PROVIDER_MODEL": "m"},
+            "OPENAI_COMPAT_URL",
+            {"VISION_PROVIDER": "openai-compatible", "OPENAI_COMPAT_MODEL": "m"},
         ),
         (
-            "PROVIDER_MODEL",
-            {"VISION_PROVIDER": "openai-compatible", "PROVIDER_URL": "http://x/v1"},
+            "OPENAI_COMPAT_MODEL",
+            {
+                "VISION_PROVIDER": "openai-compatible",
+                "OPENAI_COMPAT_URL": "http://x/v1",
+            },
         ),
     ],
 )

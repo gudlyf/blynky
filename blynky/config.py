@@ -86,11 +86,11 @@ elif VISION_PROVIDER == "gemini":
         VISION_PAUSE = _gemini_pause
     _require_vision(VISION_API_KEY, "GEMINI_API_KEY")
 elif VISION_PROVIDER == "openai-compatible":
-    VISION_URL = os.environ.get("PROVIDER_URL", "").strip()
-    VISION_MODEL = os.environ.get("PROVIDER_MODEL", "").strip()
-    VISION_API_KEY = os.environ.get("PROVIDER_API_KEY", "").strip()
-    _require_vision(VISION_URL, "PROVIDER_URL")
-    _require_vision(VISION_MODEL, "PROVIDER_MODEL")
+    VISION_URL = os.environ.get("OPENAI_COMPAT_URL", "").strip()
+    VISION_MODEL = os.environ.get("OPENAI_COMPAT_MODEL", "").strip()
+    VISION_API_KEY = os.environ.get("OPENAI_COMPAT_API_KEY", "").strip()
+    _require_vision(VISION_URL, "OPENAI_COMPAT_URL")
+    _require_vision(VISION_MODEL, "OPENAI_COMPAT_MODEL")
 else:
     raise SystemExit(
         "VISION_PROVIDER must be one of ollama, gemini, openai-compatible, "
