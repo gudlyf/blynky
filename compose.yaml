@@ -111,9 +111,10 @@ services:
       NTFY_BEHIND_PROXY: "true"
       TZ: ${TZ:-UTC}
     # The message cache and attachments; both expire on their own (12 hours
-    # and 3 hours by default), so this stays small.
+    # and 3 hours by default), so this stays small. NTFY_HOST_DATA_DIR in
+    # .env puts it somewhere else.
     volumes:
-      - ./ntfy:/var/cache/ntfy
+      - ${NTFY_HOST_DATA_DIR:-./ntfy}:/var/cache/ntfy
     # As for Blynky: ntfy writes only to its cache, and binds port 80 inside
     # the container, which Docker allows without NET_BIND_SERVICE.
     read_only: true
