@@ -704,8 +704,10 @@ certificate.
 the links in a notification, the snapshot among them, are built from it. Left
 empty, ntfy will not start; changed, it takes effect with `docker compose
 --profile ntfy up -d`. `NTFY_BIND_ADDR` and `NTFY_HOST_PORT` move where
-it is published, `127.0.0.1:2586` by default. Its cache is kept in `./ntfy`;
-messages expire after 12 hours and snapshots after 3, so it stays small.
+it is published, `127.0.0.1:2586` by default. Its cache is kept in `./ntfy`,
+or in `NTFY_HOST_DATA_DIR` if set (a relative path is taken from the directory
+`compose.yaml` is in); messages expire after 12 hours and snapshots after 3,
+so it stays small.
 
 **On iOS**, Apple lets only ntfy.sh wake the ntfy app, so the server hands
 ntfy.sh a message ID and a hash of the topic, never the message, and the app
