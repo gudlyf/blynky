@@ -549,6 +549,36 @@ Optional settings for Gemini:
 - `GEMINI_URL` — defaults to `https://generativelanguage.googleapis.com/v1beta/openai`
   (Gemini's OpenAI-compatible endpoint).
 
+## Using Groq or another OpenAI-compatible provider
+
+Any provider that exposes an OpenAI-compatible `/chat/completions` vision
+endpoint (such as Groq, OpenRouter, Together, or a local `vLLM` / `llama.cpp`
+server) can be configured without code changes by setting
+`VISION_PROVIDER=openai-compatible`.
+
+For example, to use Groq's `qwen/qwen3.8-27b`:
+
+```bash
+VISION_PROVIDER=openai-compatible
+OPENAI_COMPAT_URL=https://api.groq.com/openai/v1
+OPENAI_COMPAT_MODEL=qwen/qwen3.8-27b
+OPENAI_COMPAT_API_KEY=your-groq-api-key-here
+PROVIDER_PAUSE=30
+
+# Groq's qwen/qwen3.8-27b accepts at most 3 images per request
+MAX_FRAMES=3
+IDENTIFY=0
+```
+
+- `OPENAI_COMPAT_URL` and `OPENAI_COMPAT_MODEL` are required when
+  `VISION_PROVIDER=openai-compatible`.
+- `OPENAI_COMPAT_API_KEY` is optional: set it for hosted APIs like Groq, or
+  leave it unset for unauthenticated local servers.
+- `PROVIDER_PAUSE` (`0` by default) paces requests between calls.
+- If a model limits how many images can be sent in a single request (such as
+  3 images on `qwen/qwen3.8-27b`), set `MAX_FRAMES` accordingly and keep
+  `IDENTIFY=0`.
+
 ## Notifications
 
 Set `NTFY_URL` to an ntfy topic and a camera seeing a person will push the
