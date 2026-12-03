@@ -430,9 +430,7 @@ async def describe(session, images):
         {"role": "user", "content": content},
     ]
 
-    response, text = await _post_chat(
-        session, messages, timeout=config.VISION_TIMEOUT
-    )
+    response, text = await _post_chat(session, messages, timeout=config.VISION_TIMEOUT)
     if response is None or response.status != 200 or not text:
         return None
 
@@ -507,9 +505,7 @@ async def summarize_day(session, camera, day, lines, group=None):
         },
     ]
 
-    response, text = await _post_chat(
-        session, messages, timeout=config.VISION_TIMEOUT
-    )
+    response, text = await _post_chat(session, messages, timeout=config.VISION_TIMEOUT)
     if response is None or response.status != 200 or not text:
         return None
 

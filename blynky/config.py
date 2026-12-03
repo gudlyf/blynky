@@ -54,6 +54,7 @@ POLL_SECONDS = max(60, _int("POLL_SECONDS", 60))
 HOST = os.environ.get("HOST", "127.0.0.1")
 PORT = _int("PORT", 8080)
 
+
 def _require_vision(value, name):
     if not value:
         raise SystemExit(
@@ -77,9 +78,7 @@ elif VISION_PROVIDER == "gemini":
         os.environ.get("GEMINI_URL")
         or "https://generativelanguage.googleapis.com/v1beta/openai"
     ).strip()
-    VISION_MODEL = (
-        os.environ.get("GEMINI_MODEL") or "gemini-3.5-flash-lite"
-    ).strip()
+    VISION_MODEL = (os.environ.get("GEMINI_MODEL") or "gemini-3.5-flash-lite").strip()
     VISION_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
     _gemini_pause = _float("GEMINI_PAUSE", None)
     if _gemini_pause is not None:
