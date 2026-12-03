@@ -563,7 +563,7 @@ VISION_PROVIDER=openai-compatible
 OPENAI_COMPAT_URL=https://api.groq.com/openai/v1
 OPENAI_COMPAT_MODEL=qwen/qwen3.8-27b
 OPENAI_COMPAT_API_KEY=your-groq-api-key-here
-PROVIDER_PAUSE=2.0
+PROVIDER_PAUSE=30
 
 # Groq's qwen/qwen3.8-27b accepts at most 3 images per request
 MAX_FRAMES=3
