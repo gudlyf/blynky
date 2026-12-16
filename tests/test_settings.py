@@ -10,10 +10,14 @@ from blynky import config, settings
 
 @pytest.fixture(autouse=True)
 def clean_file():
-    """Start and end every test with no settings saved."""
+    """Start and end every test with no settings saved, and no history."""
+    import shutil
+
     settings.PATH.unlink(missing_ok=True)
+    shutil.rmtree(settings.PATH.parent / "settings-history", ignore_errors=True)
     yield
     settings.PATH.unlink(missing_ok=True)
+    shutil.rmtree(settings.PATH.parent / "settings-history", ignore_errors=True)
 
 
 def _field(view, key):
@@ -294,3 +298,93 @@ async def test_provider_test_refuses_a_bad_card(client):
     body = await response.json()
     assert body["ok"] is False
     assert "must be one of" in body["error"]
+
+
+async def _set(client, values):
+    response = await client.post("/api/settings", json={"set": values})
+    body = await response.json()
+    assert body["status"] == "ok", body
+    return body
+
+
+async def test_each_save_keeps_the_version_before_it(client):
+    await _set(client, {"MAX_FRAMES": "3"})
+    await _set(client, {"MAX_FRAMES": "4", "MAX_TOKENS": "900"})
+    body = await (await client.get("/api/settings/history")).json()
+    versions = body["versions"]
+    # The first save had nothing before it to keep.
+    assert len(versions) == 1
+    assert versions[0]["changed"] == ["MAX_FRAMES", "MAX_TOKENS"]
+    stored = settings.PATH.parent / "settings-history" / f"{versions[0]['id']}.env"
+    assert stored.stat().st_mode & 0o077 == 0
+
+
+async def test_restore_puts_a_version_back_and_can_be_undone(client):
+    await _set(client, {"MAX_FRAMES": "3"})
+    await _set(client, {"MAX_FRAMES": "4"})
+    versions = (await (await client.get("/api/settings/history")).json())["versions"]
+    response = await client.post(
+        "/api/settings/restore", json={"id": versions[0]["id"]}
+    )
+    assert (await response.json())["status"] == "ok"
+    assert settings.read() == {"MAX_FRAMES": "3"}
+    versions = (await (await client.get("/api/settings/history")).json())["versions"]
+    assert len(versions) == 2
+
+
+@pytest.mark.parametrize("version", ["../../etc/passwd", "settings-1", 7, None])
+async def test_restore_refuses_anything_but_a_version(client, version):
+    response = await client.post("/api/settings/restore", json={"id": version})
+    assert (await response.json())["status"] == "error"
+
+
+def test_history_is_capped(monkeypatch):
+    monkeypatch.setattr(settings, "HISTORY_KEEP", 3)
+    for frames in range(6):
+        settings._write({"MAX_FRAMES": str(frames)})
+    assert len(settings._versions()) == 3
+
+
+async def test_export_leaves_secrets_out(client):
+    await _set(client, {"MAX_FRAMES": "3", "SMTP_PASSWORD": "hunter22"})
+    await _save_providers(client, [LMSTUDIO])
+    response = await client.get("/api/settings/export")
+    text = await response.text()
+    assert "attachment" in response.headers["Content-Disposition"]
+    assert 'MAX_FRAMES="3"' in text or "MAX_FRAMES=3" in text
+    assert "hunter22" not in text and "lm-key" not in text
+    assert "# SMTP_PASSWORD is set, but not exported" in text
+    assert "qwen/qwen3.8-27b" in text
+
+
+async def test_import_round_trips_and_keeps_secrets(client):
+    await _set(client, {"MAX_FRAMES": "3", "SMTP_PASSWORD": "hunter22"})
+    await _save_providers(client, [LMSTUDIO])
+    exported = await (await client.get("/api/settings/export")).text()
+    await _set(client, {"MAX_FRAMES": "9"})
+    response = await client.post(
+        "/api/settings/import", json={"text": exported + "NOT_OURS=1\n"}
+    )
+    body = await response.json()
+    assert body["status"] == "ok", body
+    assert body["skipped"] == ["NOT_OURS"]
+    saved = settings.read()
+    assert saved["MAX_FRAMES"] == "3"
+    assert saved["SMTP_PASSWORD"] == "hunter22"
+    assert "lm-key" in saved["VISION_PROVIDERS"]
+
+
+@pytest.mark.parametrize(
+    ("text", "message"),
+    [
+        ("", "empty"),
+        ("# nothing\nFOO=1\n", "no Blynky settings"),
+        ("MAX_FRAMES=lots\n", "whole number"),
+        ("VISION_PROVIDERS=[]\n", "at least one"),
+    ],
+)
+async def test_import_refuses_bad_files(client, text, message):
+    response = await client.post("/api/settings/import", json={"text": text})
+    body = await response.json()
+    assert body["status"] == "error"
+    assert message in body["message"]

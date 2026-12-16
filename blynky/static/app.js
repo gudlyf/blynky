@@ -2246,6 +2246,7 @@ const SETTING_SOURCES = {
 function renderServerSettings() {
   const { data } = serverSettings;
   el("ss-readonly").hidden = data.editable;
+  el("ss-import").disabled = !data.editable;
   const groups = data.groups.map((group) => {
     const box = document.createElement("fieldset");
     box.className = "ss-group";
@@ -2378,8 +2379,110 @@ async function restartServer() {
   el("ss-restart").disabled = false;
 }
 
+// After a restore or an import: the server's view replaces whatever was
+// being edited, which no longer means anything.
+function settingsReplaced(result, note) {
+  serverSettings.data = result;
+  resetSettingsEdits();
+  renderServerSettings();
+  setSettingsStatus(note);
+  if (!el("ss-history").hidden) loadSettingsHistory();
+}
+
+async function loadSettingsHistory() {
+  const list = el("ss-history-list");
+  let versions;
+  try {
+    versions = (await getJSON("/api/settings/history")).versions || [];
+  } catch (err) {
+    list.replaceChildren();
+    setSettingsStatus("Could not load the history.", true);
+    return;
+  }
+  if (!versions.length) {
+    const empty = document.createElement("li");
+    empty.className = "ss-help";
+    empty.textContent = "Nothing yet: a version is kept each time settings are saved.";
+    list.replaceChildren(empty);
+    return;
+  }
+  list.replaceChildren(
+    ...versions.map((version) => {
+      const item = document.createElement("li");
+      const when = document.createElement("strong");
+      when.textContent = fullTime(version.time);
+      const what = document.createElement("span");
+      what.textContent = version.changed.length
+        ? `before ${version.changed.join(", ")} changed`
+        : "no differences";
+      item.append(when, what);
+      if (serverSettings.data && serverSettings.data.editable) {
+        const restore = document.createElement("button");
+        restore.type = "button";
+        restore.className = "ss-reset";
+        restore.textContent = "Restore";
+        confirmClick(restore, "Restore it?", () => restoreSettings(version.id));
+        item.append(restore);
+      }
+      return item;
+    })
+  );
+}
+
+async function restoreSettings(id) {
+  setSettingsStatus("Restoring…");
+  let result;
+  try {
+    result = await post("/api/settings/restore", { id });
+  } catch (err) {
+    setSettingsStatus("The server is unreachable.", true);
+    return;
+  }
+  if (result.status !== "ok") {
+    setSettingsStatus(result.message || "Not restored.", true);
+    loadSettingsHistory();
+    return;
+  }
+  settingsReplaced(result, "Restored. Restart to apply it.");
+}
+
+async function importSettings(file) {
+  if (!file) return;
+  setSettingsStatus("Importing…");
+  let result;
+  try {
+    const text = await file.text();
+    result = await post("/api/settings/import", { text });
+  } catch (err) {
+    setSettingsStatus("Could not import that file.", true);
+    return;
+  }
+  if (result.status !== "ok") {
+    setSettingsStatus(result.message || "Not imported.", true);
+    return;
+  }
+  const skipped = result.skipped || [];
+  settingsReplaced(
+    result,
+    `Imported. Restart to apply it.${
+      skipped.length ? ` Skipped, as not settings this screen manages: ${skipped.join(", ")}.` : ""
+    }`
+  );
+}
+
 function setupServerSettings() {
   el("open-server-settings").addEventListener("click", openServerSettings);
+  el("ss-history-toggle").addEventListener("click", () => {
+    const panel = el("ss-history");
+    panel.hidden = !panel.hidden;
+    el("ss-history-toggle").setAttribute("aria-expanded", String(!panel.hidden));
+    if (!panel.hidden) loadSettingsHistory();
+  });
+  el("ss-import").addEventListener("click", () => el("ss-import-file").click());
+  el("ss-import-file").addEventListener("change", (e) => {
+    importSettings(e.target.files[0]);
+    e.target.value = "";
+  });
   el("server-settings-form").addEventListener("submit", saveServerSettings);
   el("ss-restart").addEventListener("click", restartServer);
 }

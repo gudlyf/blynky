@@ -712,6 +712,48 @@ async def settings_screen(request):
     return web.json_response(settings.view())
 
 
+def _settings_editable():
+    if not settings.editable():
+        raise web.HTTPForbidden(reason="settings are read-only (SETTINGS_UI=0)")
+
+
+async def settings_history(request):
+    """List earlier versions of the settings file."""
+    return web.json_response({"versions": settings.history()})
+
+
+async def settings_restore(request):
+    """Put an earlier version of the settings file back."""
+    _settings_editable()
+    body = await _json_object(request)
+    try:
+        view = await settings.restore(body.get("id"))
+    except ValueError as error:
+        return web.json_response({"status": "error", "message": str(error)})
+    return web.json_response({"status": "ok", **view})
+
+
+async def settings_export(request):
+    """Download the saved settings, without secrets."""
+    return web.Response(
+        text=settings.export_text(),
+        content_type="text/plain",
+        charset="utf-8",
+        headers={"Content-Disposition": 'attachment; filename="blynky-settings.env"'},
+    )
+
+
+async def settings_import(request):
+    """Replace the saved settings with an exported file's: {"text": "..."}."""
+    _settings_editable()
+    body = await _json_object(request)
+    try:
+        view, skipped = await settings.import_text(body.get("text"))
+    except ValueError as error:
+        return web.json_response({"status": "error", "message": str(error)})
+    return web.json_response({"status": "ok", "skipped": skipped, **view})
+
+
 async def provider_status(request):
     """Say how each vision provider has been doing since start-up."""
     return web.json_response({"providers": vision.status()})
@@ -854,6 +896,10 @@ def create_app(monitor, gate=None):
     app.router.add_get("/api/settings", settings_screen)
     app.router.add_post("/api/settings", settings_screen)
     app.router.add_post("/api/restart", restart)
+    app.router.add_get("/api/settings/history", settings_history)
+    app.router.add_post("/api/settings/restore", settings_restore)
+    app.router.add_get("/api/settings/export", settings_export)
+    app.router.add_post("/api/settings/import", settings_import)
     app.router.add_get("/api/providers/status", provider_status)
     app.router.add_get("/metrics", prometheus)
     app.router.add_post("/api/providers/test", provider_test)

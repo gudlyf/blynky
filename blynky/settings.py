@@ -18,8 +18,12 @@ setting.
 """
 
 import asyncio
+import io
+import json
 import os
+import re
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 from dotenv import dotenv_values
@@ -554,11 +558,183 @@ def _write(values):
         "# and .env. Reset a setting in the UI, or delete its line, to fall back.",
     ]
     lines += [f"{key}={_quote(values[key])}" for key in sorted(values) if key in KEYS]
+    _snapshot()
     tmp = PATH.with_name(PATH.name + ".tmp")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(fd, "w") as handle:
         handle.write("\n".join(lines) + "\n")
     os.replace(tmp, PATH)
+
+
+# -- history, export and import ---------------------------------------------
+
+# How many earlier versions of the file are kept, newest first.
+HISTORY_KEEP = 20
+
+_VERSION = re.compile(r"^settings-(\d{8}T\d{6}\d{6}Z)$")
+
+
+def _history_dir():
+    return PATH.parent / "settings-history"
+
+
+def _snapshot():
+    """Keep a copy of the file as it is now, before it is replaced."""
+    if not PATH.exists():
+        return
+    folder = _history_dir()
+    folder.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    target = folder / f"settings-{stamp}.env"
+    fd = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "wb") as handle:
+        handle.write(PATH.read_bytes())
+    for old in _versions()[HISTORY_KEEP:]:
+        old.unlink(missing_ok=True)
+
+
+def _versions():
+    """Return the kept versions, newest first."""
+    folder = _history_dir() if PATH else None
+    if folder is None or not folder.is_dir():
+        return []
+    found = [p for p in folder.glob("settings-*.env") if _VERSION.match(p.stem)]
+    return sorted(found, key=lambda p: p.stem, reverse=True)
+
+
+def _values(path):
+    return {k: v or "" for k, v in dotenv_values(path).items() if k in KEYS}
+
+
+def history():
+    """List earlier versions, newest first, with the keys each change touched.
+
+    A version is the file as it was before a save; "changed" names what that
+    save changed, by key only - a secret's value is never shown.
+    """
+    out = []
+    after = read()
+    for path in _versions():
+        before = _values(path)
+        changed = sorted(
+            key
+            for key in before.keys() | after.keys()
+            if before.get(key) != after.get(key)
+        )
+        stamp = _VERSION.match(path.stem).group(1)
+        when = datetime.strptime(stamp, "%Y%m%dT%H%M%S%fZ").replace(tzinfo=timezone.utc)
+        out.append(
+            {
+                "id": path.stem,
+                "time": when.isoformat(timespec="seconds"),
+                "changed": changed,
+                "settings": len(before),
+            }
+        )
+        after = before
+    return out
+
+
+async def restore(version):
+    """Put an earlier version back, or raise ValueError.
+
+    Restoring can itself be undone: the file as it is now becomes a version.
+    """
+    if not isinstance(version, str) or not _VERSION.match(version):
+        raise ValueError("No such version.")
+    path = _history_dir() / f"{version}.env"
+    if not path.is_file():
+        raise ValueError("No such version.")
+    values = _values(path)
+    problem = await _starts_with(values)
+    if problem:
+        raise ValueError(f"That version would stop Blynky from starting: {problem}")
+    _write(values)
+    return view()
+
+
+def _strip_keys(text):
+    """Return VISION_PROVIDERS' JSON with every api_key left out."""
+    try:
+        entries = json.loads(text)
+    except ValueError:
+        return text
+    if not isinstance(entries, list):
+        return text
+    for item in entries:
+        if isinstance(item, dict):
+            item.pop("api_key", None)
+    return json.dumps(entries, separators=(",", ":"))
+
+
+def export_text():
+    """Return the settings file for download, without any secret in it.
+
+    Secrets never leave the server: an export restored elsewhere keeps that
+    server's own, and they are typed in again where there are none.
+    """
+    values = read()
+    lines = [
+        "# Blynky settings, exported "
+        + datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "# Secrets are left out. Import this from Server settings, or copy it",
+        "# to settings.env in the data folder.",
+    ]
+    for key in sorted(values):
+        field = FIELDS.get(key)
+        if field and field["kind"] == "secret":
+            lines.append(f"# {key} is set, but not exported")
+            continue
+        value = _strip_keys(values[key]) if key == PROVIDERS_KEY else values[key]
+        lines.append(f"{key}={_quote(value)}")
+    return "\n".join(lines) + "\n"
+
+
+async def import_text(text):
+    """Replace the saved settings with an exported file's, or raise ValueError.
+
+    Secrets the file leaves out keep their current values, as do the API keys
+    of vision providers it names by the same id. Unknown names are skipped.
+    Returns (view, skipped names).
+    """
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError("That file is empty.")
+    if len(text) > 200_000:
+        raise ValueError("That file is too big to be a settings file.")
+    parsed = dotenv_values(stream=io.StringIO(text))
+    skipped = sorted(k for k in parsed if k not in KEYS)
+    incoming = {k: v or "" for k, v in parsed.items() if k in KEYS}
+    if not incoming:
+        raise ValueError("That file has no Blynky settings in it.")
+    current = read()
+    for key, value in incoming.items():
+        field = FIELDS.get(key)
+        if field:
+            problem = _check_value(field, value)
+            if problem:
+                raise ValueError(f"{field['label']} {problem}.")
+    for key, field in FIELDS.items():
+        if field["kind"] == "secret" and key not in incoming and current.get(key):
+            incoming[key] = current[key]
+    if incoming.get(PROVIDERS_KEY):
+        try:
+            entries = providers.parse_list(incoming[PROVIDERS_KEY])
+        except ValueError as error:
+            raise ValueError(str(error)) from None
+        keys = {item["id"]: item["api_key"] for item in _current_providers(current)}
+        for item in entries:
+            if (
+                isinstance(item, dict)
+                and not item.get("api_key")
+                and keys.get(item.get("id"))
+            ):
+                item["api_key"] = keys[item["id"]]
+        incoming[PROVIDERS_KEY] = json.dumps(entries, separators=(",", ":"))
+    problem = await _starts_with(incoming)
+    if problem:
+        raise ValueError(problem)
+    _write(incoming)
+    return view(), skipped
 
 
 def _check_value(field, value):

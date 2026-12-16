@@ -1804,3 +1804,12 @@ p.scene-note { margin: 0 0 10px; }
   .rule-camera { grid-column: 1 / -1; font-weight: 600; }
   .rule-quiet { grid-column: 1 / -1; }
 }
+
+/* Server settings: history, export, import */
+.ss-tools { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0 10px; }
+.ss-tools .btn { min-height: 30px; padding: 4px 12px; font-size: 13px; text-decoration: none; }
+.ss-history { margin: 0 0 14px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; }
+.ss-history h3 { margin: 0 0 4px; font-size: 13.5px; }
+.ss-history-list { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 6px; max-height: 260px; overflow: auto; }
+.ss-history-list li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; font-size: 12.5px; }
+.ss-history-list li span { color: var(--muted); flex: 1; min-width: 12em; word-break: break-word; }

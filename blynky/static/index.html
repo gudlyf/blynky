@@ -17,7 +17,7 @@
   <script src="/static/theme.js"></script>
   <!-- The ?v= is for browsers still holding a copy cached before the server
        sent Cache-Control; since then every load revalidates anyway. -->
-  <link rel="stylesheet" href="/static/style.css?v=8">
+  <link rel="stylesheet" href="/static/style.css?v=9">
 </head>
 <body>
   <!-- Icons, drawn once and referenced by <use>. -->
@@ -563,6 +563,21 @@
         back to what the environment says, or to the default.</p>
       <p class="warning" id="ss-readonly" hidden>Read-only: SETTINGS_UI=0 is
         set on the server.</p>
+      <div class="ss-tools">
+        <button type="button" class="btn ghost" id="ss-history-toggle" aria-expanded="false"
+                aria-controls="ss-history">History</button>
+        <a class="btn ghost" id="ss-export" href="/api/settings/export" download
+           title="Download the saved settings. Secrets are left out.">Export</a>
+        <button type="button" class="btn ghost" id="ss-import"
+                title="Replace the saved settings with an exported file's. Secrets it leaves out are kept.">Import…</button>
+        <input type="file" id="ss-import-file" accept=".env,.txt,text/plain" hidden>
+      </div>
+      <section class="ss-history" id="ss-history" hidden>
+        <h3>Earlier versions</h3>
+        <p class="ss-help">Each save keeps the version before it. Restoring
+          one keeps the current version too, so it can be undone.</p>
+        <ol class="ss-history-list" id="ss-history-list"></ol>
+      </section>
       <div id="ss-groups"></div>
       <div class="ss-footer">
         <p class="ss-status" id="ss-status" aria-live="polite"></p>
@@ -635,6 +650,6 @@
     </form>
   </div>
 
-  <script src="/static/app.js?v=7"></script>
+  <script src="/static/app.js?v=8"></script>
 </body>
 </html>
