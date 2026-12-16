@@ -6,7 +6,7 @@ worked out when scraped, from state the app already keeps.
 
 from datetime import datetime
 
-from . import config, notify, vision
+from . import config, notify, vision, webhook
 
 
 def _escape(value):
@@ -115,6 +115,13 @@ def render(monitor):
         "counter",
         "Push notifications, by outcome.",
         [({"outcome": key}, value) for key, value in sorted(notify.counts().items())],
+    )
+
+    out.metric(
+        "blynky_webhooks_total",
+        "counter",
+        "Webhook calls, by outcome.",
+        [({"outcome": key}, value) for key, value in sorted(webhook.counts().items())],
     )
 
     polled = _timestamp(monitor.last_poll)

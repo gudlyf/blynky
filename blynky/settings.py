@@ -295,6 +295,20 @@ GROUPS = [
                 "turns grouping off.",
             },
             {
+                "key": "WEBHOOK_URL",
+                "label": "Webhook URL",
+                "kind": "text",
+                "help": "Every described motion event is POSTed here as JSON, "
+                "such as a Home Assistant webhook trigger: "
+                "http://homeassistant.local:8123/api/webhook/<id>.",
+            },
+            {
+                "key": "WEBHOOK_TOKEN",
+                "label": "Webhook token",
+                "kind": "secret",
+                "help": "Sent as Authorization: Bearer <token>, if set.",
+            },
+            {
                 "key": "NTFY_TIMEOUT",
                 "label": "Timeout (seconds)",
                 "kind": "int",

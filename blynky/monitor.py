@@ -30,6 +30,7 @@ from . import (
     rules,
     scenes,
     vision,
+    webhook,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -1651,6 +1652,12 @@ class Monitor:
                 system=system,
                 zone=self.daily.location_zone(system),
             )
+            if config.WEBHOOK_URL:
+                # Off this event's path: a slow receiver must not hold up the
+                # scene learning below, or the next clip.
+                task = asyncio.create_task(webhook.send(self.session, event, system))
+                self._describing.add(task)
+                task.add_done_callback(self._describing.discard)
 
         # Last, so a relearning this tips over cannot hold the model while the
         # identification and the notification above wait for it.

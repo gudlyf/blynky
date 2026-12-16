@@ -377,6 +377,15 @@ NTFY_COOLDOWN = _int("NTFY_COOLDOWN", 120)
 # about. 0 turns grouping off, leaving only NTFY_COOLDOWN per camera.
 NTFY_INCIDENT_GAP = _int("NTFY_INCIDENT_GAP", 300)
 
+# Where to POST every described motion event as JSON, such as a Home
+# Assistant webhook trigger: http://homeassistant.local:8123/api/webhook/<id>.
+WEBHOOK_URL = os.environ.get("WEBHOOK_URL", "").strip()
+if WEBHOOK_URL and not WEBHOOK_URL.startswith(("http://", "https://")):
+    raise SystemExit("WEBHOOK_URL must start with http:// or https://.")
+# Sent as "Authorization: Bearer <token>", for receivers that want one.
+WEBHOOK_TOKEN = os.environ.get("WEBHOOK_TOKEN", "").strip()
+WEBHOOK_TIMEOUT = _int("WEBHOOK_TIMEOUT", 10)
+
 # Where a pause set from the settings menu is kept, so a restart does not
 # quietly turn notifications back on before the time someone asked for.
 NTFY_STATE = DATA_DIR / "ntfy.json"
