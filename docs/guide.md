@@ -101,6 +101,44 @@ proxy), and not at all over plain HTTP on the LAN, where browsers refuse them.
 The page can also be added to a phone's home screen, where it opens without
 the browser's address bar.
 
+### Server settings
+
+**Server settings…** edits what used to mean editing `.env`, saving to
+`DATA_DIR/settings.env`, which wins over the environment and `.env`.
+Changes are checked before saving, and apply after **Restart now**.
+
+Under **Vision model**, *Providers, in order* is the list of models to try.
+Each card shows how that provider has done since the server started (answers,
+failures, average time, the last problem, and whether it is being skipped)
+and has a **Test** button that sends it the newest camera still, as the card
+stands, saved or not. *Thinking* turns a reasoning model's thinking off (or
+down), which is faster and stops it spending the whole token budget on
+reasoning and answering nothing. *Use for* limits a provider to some of
+descriptions, identification, daily summaries (and library questions) and
+scene learning; a task nobody is ticked for goes to all of them. When every
+provider was unreachable and one comes back, the clips that went undescribed
+in between are described then, without waiting for a restart.
+
+**History** lists the versions saved before each change, with which settings
+it changed, and **Restore** puts one back (the current one is kept too).
+**Export** downloads the saved settings without any secret; **Import…** loads
+such a file back, keeping secrets it leaves out.
+
+### Metrics
+
+`/metrics` serves Prometheus metrics: requests to each vision provider by
+task and outcome, time spent and cooldowns, archive size by camera, clips
+waiting for a description, pushes and webhook calls sent, failed and held
+back, and when Blink was last checked. It needs a login like everything else,
+unless the scraper sends `METRICS_TOKEN`:
+
+```yaml
+scrape_configs:
+  - job_name: blynky
+    authorization: { credentials: your-metrics-token }
+    static_configs: [{ targets: ["blynky.local:8080"] }]
+```
+
 ### Keyboard shortcuts
 
 | Key | Does |
@@ -171,7 +209,15 @@ The **Library** tab in the header opens the archive: newest first, grouped
 by day, filtered by camera, by clips-versus-stills or by what was seen, and
 searchable across the descriptions and by [tag](#tags). **Up to** jumps back to a given day,
 showing that day and everything before it, without scrolling through
-everything since. Clicking a capture opens it full-size — clips play in place,
+everything since, and **From** leaves out everything before a day.
+
+**Ask** takes a question in plain words, such as *the dog in the back yard
+last week* or *any deliveries at the front door yesterday?* (Enter on a search
+that ends in a question mark does the same). The vision model turns it into
+the filters above — camera, what was seen, tags, words and dates — and they
+then show in the toolbar like any others, to check and change. It uses the
+providers for daily summaries, and anything it names that the archive does
+not have is dropped rather than searched for. Clicking a capture opens it full-size — clips play in place,
 and the arrow keys (or a swipe, on a touch screen) walk the archive without
 leaving the viewer. While [daily summaries](#daily-summaries) are on, each
 past day opens with that day's summaries under its heading: the camera's own
@@ -608,6 +654,58 @@ system's topic; a summary of every camera goes to `NTFY_URL` itself, as does
 anything whose system is not known. It is on whenever `SYSTEM_PREFIX` is,
 unless set to `0`, and can be turned on without it.
 
+### Incidents
+
+Activity at one location keeps going for a while: a delivery, a crew working
+all morning, the family coming home. With `NTFY_INCIDENT_GAP` (300 seconds by
+default), everything at one location (Blink system) without a gap that long
+is one incident. The first notifiable event pushes as usual; after that, a
+push goes out only for something new in the incident: another kind of
+subject, a person recognised who was not yet, or somebody unrecognised. Forty
+clips of contractors are one notification; a stranger walking in among them
+is still a second. `0` turns this off, leaving only `NTFY_COOLDOWN`.
+
+### Notification rules
+
+**Notification rules…**, under Push notifications in the settings menu, has
+a row per camera, grouped by location:
+
+- **Snooze** — one camera for an hour up to a week, or every camera at a
+  location at once.
+- **What it notifies about** — anything `NTFY_SUBJECTS` allows, only people,
+  or only people nobody recognised.
+- **Quiet hours** — such as 22:00 to 06:00, in that camera's location's time
+  zone. Across midnight is fine.
+
+Rules only ever hold back what would otherwise be sent. They apply at once,
+for everyone, and live in `DATA_DIR/notify-rules.json`. A push held back by a
+rule or an incident is logged, with the reason.
+
+### Home Assistant and other automations
+
+`WEBHOOK_URL` receives every described live motion event as a JSON POST,
+whether it was notified or not: filtering is the automation's job. Made for
+Home Assistant's *Webhook* trigger, so there is no MQTT broker to run. The
+body has the camera, its location, the time, the description, subjects,
+details, how many people, whether it was night, who was recognised and how
+surely, `unknown_person` (somebody there whom nobody recognised), and links
+to the image, the clip and the capture in Blynky (absolute when `BLYNKY_URL`
+is set). `WEBHOOK_TOKEN` adds an `Authorization: Bearer` header.
+
+```yaml
+automation:
+  - alias: Porch light for strangers after dark
+    trigger:
+      - platform: webhook
+        webhook_id: blynky-motion
+        local_only: true
+    condition:
+      - "{{ trigger.json.unknown_person and trigger.json.night }}"
+    action:
+      - service: light.turn_on
+        target: { entity_id: light.porch }
+```
+
 **Push notifications** in the settings menu pauses them — for a party, a
 day of contractors, or a camera you are working on. Pick how long under
 *Pause for* and turn the switch off; they come back on by themselves when the
@@ -766,7 +864,19 @@ evidence as thin as "lean build and dark hair", which is what that floor is
 there to reject.
 
 Tagging is also how a wrong guess gets fixed. Naming the person it got wrong
-adds that frame as an example, so the next attempt has more to go on. Spread
+adds that frame as an example, so the next attempt has more to go on.
+
+A guess below the bar is not thrown away. The viewer asks *Might be Alex
+(medium confidence)?* with **Yes** and **No**: yes confirms it and keeps the
+frame as an example, exactly like naming them; no records that it is not
+them, and the model is not believed if it guesses them for that capture
+again. A suggestion never names anyone, in the UI or in a notification.
+
+How sure the model must be can also differ per person and per camera. In
+**Known people…**, each person has a confidence setting that wins over
+everything else — useful for someone the model reliably knows, or one it
+keeps confusing with another. `IDENTIFY_CAMERA_CONFIDENCE` sets it per camera,
+such as `Front Door=medium, Garage=high`, over `IDENTIFY_MIN_CONFIDENCE`. Spread
 references over several days rather than piling them up from one event, and
 enrol two or three people and watch it for a week before trusting it to
 silence anything.
