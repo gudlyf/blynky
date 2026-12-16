@@ -14,7 +14,7 @@ from pathlib import Path
 from aiohttp import WSMsgType, web
 from slugify import slugify
 
-from . import auth, config, daily, email, guard, library, notify, settings
+from . import auth, config, daily, email, guard, library, notify, settings, vision
 
 _LOGGER = logging.getLogger(__name__)
 PACKAGE_DIR = Path(__file__).resolve().parent
@@ -608,6 +608,27 @@ async def settings_screen(request):
     return web.json_response(settings.view())
 
 
+async def provider_status(request):
+    """Say how each vision provider has been doing since start-up."""
+    return web.json_response({"providers": vision.status()})
+
+
+async def provider_test(request):
+    """Send one provider one small request, with the newest camera still."""
+    body = await _json_object(request)
+    try:
+        entry = settings.test_entry(body)
+    except ValueError as error:
+        return web.json_response({"ok": False, "error": str(error)})
+    monitor = request.app["monitor"]
+    image = None
+    recent = monitor.library.recent(1)
+    if recent:
+        image = await monitor.reference_frame(recent[0])
+    result = await vision.test(monitor.session, entry, image)
+    return web.json_response(result)
+
+
 async def restart(request):
     """Restart Blynky, so saved settings take effect.
 
@@ -718,6 +739,8 @@ def create_app(monitor, gate=None):
     app.router.add_get("/api/settings", settings_screen)
     app.router.add_post("/api/settings", settings_screen)
     app.router.add_post("/api/restart", restart)
+    app.router.add_get("/api/providers/status", provider_status)
+    app.router.add_post("/api/providers/test", provider_test)
     app.router.add_get("/ws", websocket)
     # Only the folders that hold pictures and clips. DATA_DIR itself also holds
     # the settings files and, under Docker, the Blink credentials, none of

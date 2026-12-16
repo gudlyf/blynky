@@ -39,6 +39,14 @@ from blynky.people import People  # noqa: E402
 from blynky.scenes import Scenes  # noqa: E402
 
 
+class _FakeLibrary:
+    """One capture, so there is always a "newest still"."""
+
+    def recent(self, limit, kind="motion"):
+        """Return a single fake record."""
+        return [{"id": "x"}][:limit]
+
+
 class FakeMonitor:
     """Just enough of Monitor for the HTTP layer: no Blink, no model."""
 
@@ -48,6 +56,12 @@ class FakeMonitor:
         self.scenes = Scenes()
         self.queues = []
         self.learned = None
+        self.session = None
+        self.library = _FakeLibrary()
+
+    async def reference_frame(self, record):
+        """Return a stand-in still for any record."""
+        return b"still"
 
     async def learn_scene(self, slug):
         """Answer a relearning with whatever the test put in `learned`."""
@@ -85,6 +99,8 @@ def _forget_provider_failures():
 
     vision._down_until.clear()
     vision._last_request.clear()
+    vision._stats.clear()
+    vision._outage = vision._recovered = False
     yield
     vision._down_until.clear()
 

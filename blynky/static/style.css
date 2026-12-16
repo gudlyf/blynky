@@ -1767,3 +1767,12 @@ p.scene-note { margin: 0 0 10px; }
 .sheet .ss-row .ss-pfield select { padding: 6px 9px; font-size: 13px; }
 .ss-pfield .ss-reset { margin-top: 3px; }
 @media (max-width: 560px) { .ss-pfields { grid-template-columns: 1fr; } }
+.ss-ptasks { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin-top: 8px; font-size: 12.5px; }
+.ss-ptasks > span { color: var(--muted); font-size: 11.5px; }
+.ss-ptasks label { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
+.ss-pfoot { display: flex; align-items: flex-start; gap: 10px; margin-top: 8px; }
+.ss-pstatus { flex: 1; margin: 0; font-size: 11.5px; color: var(--muted); line-height: 1.4; }
+.ss-pstatus.warn { color: var(--warn, #b7791f); }
+.ss-ptest { margin: 6px 0 0; font-size: 12px; line-height: 1.4; word-break: break-word; }
+.ss-ptest.ok { color: var(--ok, #2f855a); }
+.ss-ptest.error { color: var(--danger, #c53030); }

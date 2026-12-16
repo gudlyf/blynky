@@ -145,15 +145,118 @@ async def _post_chat(session, provider, messages, timeout, retry):
     return None, None
 
 
-def _in_order():
+# What each request is for, by the name the log uses for it. A provider can
+# be limited to some of these; one that names none takes them all.
+TASKS = {
+    "description": "describe",
+    "identification": "identify",
+    "daily summary": "summarize",
+    "scene relearning": "scenes",
+}
+
+# How each provider has been doing since start-up, by id, for the settings
+# screen and /metrics. Counters only ever go up.
+_stats = {}
+
+# Set when a request found no provider able to answer, cleared by the next
+# answer. take_recovery() reports that turnaround once, so whatever went
+# undescribed in between can be caught up.
+_outage = False
+_recovered = False
+
+
+def _stat(provider):
+    return _stats.setdefault(
+        provider["id"],
+        {
+            "requests": 0,
+            "answered": 0,
+            "failed": 0,
+            "unusable": 0,
+            "seconds": 0.0,
+            "last_ok": None,
+            "last_error": None,
+            "last_error_at": None,
+            "by_task": {},
+        },
+    )
+
+
+def _note(provider, task, outcome, seconds, error=None):
+    """Count one request to one provider."""
+    stat = _stat(provider)
+    stat["requests"] += 1
+    stat[outcome] += 1
+    stat["seconds"] += seconds
+    key = f"{task}:{outcome}"
+    stat["by_task"][key] = stat["by_task"].get(key, 0) + 1
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    if outcome == "answered":
+        stat["last_ok"] = stamp
+    else:
+        stat["last_error"] = error
+        stat["last_error_at"] = stamp
+
+
+def status():
+    """Describe how every configured provider has been doing, in order."""
+    now = time.monotonic()
+    out = []
+    for provider in config.VISION_PROVIDERS:
+        stat = _stat(provider)
+        done = stat["answered"] + stat["failed"] + stat["unusable"]
+        out.append(
+            {
+                "id": provider["id"],
+                "label": _label(provider),
+                "requests": stat["requests"],
+                "answered": stat["answered"],
+                "failed": stat["failed"],
+                "unusable": stat["unusable"],
+                "average_seconds": round(stat["seconds"] / done, 2) if done else None,
+                "last_ok": stat["last_ok"],
+                "last_error": stat["last_error"],
+                "last_error_at": stat["last_error_at"],
+                "cooling_down": max(0, round(_down_until.get(provider["id"], 0) - now)),
+                "tasks": provider.get("tasks") or [],
+            }
+        )
+    return out
+
+
+def stats():
+    """Return the raw counters by provider id, for /metrics."""
+    return {
+        provider["id"]: (provider, _stat(provider))
+        for provider in config.VISION_PROVIDERS
+    }
+
+
+def take_recovery():
+    """Say, once, whether answers started coming back after an outage."""
+    global _recovered
+    recovered, _recovered = _recovered, False
+    return recovered
+
+
+def _for_task(task):
+    """Return the providers allowed to do this task, in order."""
+    listed = config.VISION_PROVIDERS
+    chosen = [p for p in listed if not p.get("tasks") or task in p["tasks"]]
+    # Nobody left for it would mean never asking at all: fall back to everyone.
+    return chosen or list(listed)
+
+
+def _in_order(task=None):
     """Return the providers to try, first choice first, skipping any cooling down.
 
     When every one of them is cooling down, all are tried anyway: something
     may have come back, and the alternative is not asking at all.
     """
+    listed = _for_task(task) if task else list(config.VISION_PROVIDERS)
     now = time.monotonic()
-    ready = [p for p in config.VISION_PROVIDERS if _down_until.get(p["id"], 0) <= now]
-    return ready or list(config.VISION_PROVIDERS)
+    ready = [p for p in listed if _down_until.get(p["id"], 0) <= now]
+    return ready or listed
 
 
 async def _ask(session, messages, timeout, read, what):
@@ -166,18 +269,29 @@ async def _ask(session, messages, timeout, read, what):
     seconds; one that answered but unusably is not, since that is as often
     the one request as the model.
     """
-    global _last_model
-    order = _in_order()
+    global _last_model, _outage, _recovered
+    task = TASKS.get(what, what)
+    order = _in_order(task)
+    reached = False
     for index, provider in enumerate(order):
         later = index < len(order) - 1
-        status, text = await _post_chat(
+        started = time.monotonic()
+        status_code, text = await _post_chat(
             session, provider, messages, timeout, retry=not later
         )
-        if status != 200 or not text:
+        took = time.monotonic() - started
+        if status_code != 200 or not text:
             _down_until[provider["id"]] = (
                 time.monotonic() + config.VISION_FAILOVER_COOLDOWN
             )
+            error = (
+                "unreachable or timed out"
+                if status_code is None
+                else f"HTTP {status_code}"
+            )
+            _note(provider, task, "failed", took, error)
         else:
+            reached = True
             _down_until.pop(provider["id"], None)
             try:
                 result = read(json.loads(text)["choices"][0])
@@ -188,10 +302,14 @@ async def _ask(session, messages, timeout, read, what):
                 _LOGGER.error("%s request failed: %s", what, error)
                 result = None
             if result is not None:
+                _note(provider, task, "answered", took)
                 _last_model = provider["model"]
+                if _outage:
+                    _outage, _recovered = False, True
                 if provider is not config.VISION_PROVIDERS[0]:
                     _LOGGER.info("%s answered by %s", what, _label(provider))
                 return result
+            _note(provider, task, "unusable", took, f"no usable {what}")
         if later:
             _LOGGER.warning(
                 "%s: %s failed, trying %s",
@@ -199,7 +317,60 @@ async def _ask(session, messages, timeout, read, what):
                 _label(provider),
                 _label(order[index + 1]),
             )
+    if not reached:
+        # Nothing answered at all, as against answering badly: the clips that
+        # go undescribed now are worth another try once something is back.
+        _outage = True
     return None
+
+
+async def test(session, provider, image=None):
+    """Ask one provider one small question, outside the failover order.
+
+    Returns {"ok", "seconds", "reply"} or {"ok": False, "seconds", "error"}.
+    Nothing is counted towards its statistics or its cooldown.
+    """
+    content = [
+        {
+            "type": "text",
+            "text": "This is a connection test. In one short sentence, "
+            + ("say what is in this picture." if image else "say hello."),
+        }
+    ]
+    if image:
+        content.append(_encode(image))
+    messages = [{"role": "user", "content": content}]
+    started = time.monotonic()
+    status_code, text = await _post_chat(
+        session, provider, messages, config.VISION_TIMEOUT, retry=False
+    )
+    took = round(time.monotonic() - started, 2)
+    if status_code is None:
+        return {"ok": False, "seconds": took, "error": "Unreachable, or timed out."}
+    if status_code != 200:
+        return {
+            "ok": False,
+            "seconds": took,
+            "error": f"HTTP {status_code}: {(text or '')[:300]}",
+        }
+    try:
+        choice = json.loads(text)["choices"][0]
+    except (KeyError, IndexError, TypeError, ValueError):
+        return {"ok": False, "seconds": took, "error": "The reply was not JSON."}
+    reply = (choice["message"].get("content") or "").strip()
+    if not reply:
+        finish = choice.get("finish_reason")
+        hint = (
+            " It ran out of tokens: set Thinking to Off, or raise MAX_TOKENS."
+            if finish == "length"
+            else ""
+        )
+        return {
+            "ok": False,
+            "seconds": took,
+            "error": f"Empty reply (finish_reason={finish}).{hint}",
+        }
+    return {"ok": True, "seconds": took, "reply": reply[:400]}
 
 
 def _empty_reply(choice, what):

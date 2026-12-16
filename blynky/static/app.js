@@ -1676,6 +1676,15 @@ const serverSettings = {
   // from what the server has: null until changed, "reset" to forget them.
   providers: [],
   providersEdit: null,
+  // How each running provider has been doing, by id, from the server.
+  status: {},
+};
+
+const TASK_LABELS = {
+  describe: "Descriptions",
+  identify: "Identification",
+  summarize: "Daily summaries",
+  scenes: "Scene learning",
 };
 
 async function openServerSettings() {
@@ -1692,6 +1701,103 @@ async function openServerSettings() {
   }
   resetSettingsEdits();
   renderServerSettings();
+  refreshProviderStatus();
+  clearInterval(serverSettings.statusTimer);
+  serverSettings.statusTimer = setInterval(() => {
+    if (dialog.open) refreshProviderStatus();
+    else clearInterval(serverSettings.statusTimer);
+  }, 15000);
+}
+
+async function refreshProviderStatus() {
+  try {
+    const body = await getJSON("/api/providers/status");
+    serverSettings.status = Object.fromEntries(
+      (body.providers || []).map((item) => [item.id, item])
+    );
+  } catch (err) {
+    return;
+  }
+  // In place, not by redrawing the cards: that would take focus from a field
+  // somebody is typing in.
+  for (const item of serverSettings.providers) {
+    const line = item.statusLine;
+    if (!line) continue;
+    line.textContent = providerStatusText(item);
+    line.classList.toggle("warn", Boolean((serverSettings.status[item.id] || {}).cooling_down));
+  }
+}
+
+// One line on how a provider has done since the server started.
+function providerStatusText(item) {
+  const stat = serverSettings.status[item.id];
+  if (!item.id || !stat) return "Not in use until saved and restarted.";
+  if (!stat.requests) return "No requests yet since the server started.";
+  const parts = [`${stat.answered} answered`];
+  if (stat.failed) parts.push(`${stat.failed} failed`);
+  if (stat.unusable) parts.push(`${stat.unusable} unusable`);
+  if (stat.average_seconds !== null) parts.push(`avg ${stat.average_seconds}s`);
+  if (stat.last_ok) parts.push(`last answer ${clockTime(stat.last_ok)}`);
+  let text = parts.join(" · ");
+  if (stat.cooling_down) text += ` · skipped for another ${stat.cooling_down}s`;
+  if (stat.last_error) {
+    text += ` · last problem: ${stat.last_error} at ${clockTime(stat.last_error_at)}`;
+  }
+  return text;
+}
+
+async function testProvider(item) {
+  item.testing = true;
+  item.testResult = null;
+  renderProviders();
+  let result;
+  try {
+    result = await post("/api/providers/test", {
+      id: item.id,
+      provider: item.provider,
+      url: item.url,
+      model: item.model,
+      api_key: item.clearKey ? "" : item.newKey,
+      reasoning: item.reasoning || "",
+    });
+  } catch (err) {
+    result = { ok: false, error: "The server is unreachable." };
+  }
+  item.testing = false;
+  item.testResult = result.ok
+    ? { ok: true, text: `OK in ${result.seconds}s: “${result.reply}”` }
+    : { ok: false, text: result.error || "The test failed." };
+  renderProviders();
+}
+
+function providerTasks(item, tasks) {
+  const box = document.createElement("div");
+  box.className = "ss-ptasks";
+  const span = document.createElement("span");
+  span.textContent = "Use for";
+  span.title = "Leave all ticked, or none, to use it for everything.";
+  box.append(span);
+  const chosen = item.tasks.length ? item.tasks : tasks;
+  for (const task of tasks) {
+    const label = document.createElement("label");
+    const box_ = document.createElement("input");
+    box_.type = "checkbox";
+    box_.checked = chosen.includes(task);
+    box_.disabled = !serverSettings.data.editable;
+    box_.addEventListener("change", () => {
+      const now = new Set(item.tasks.length ? item.tasks : tasks);
+      if (box_.checked) now.add(task);
+      else now.delete(task);
+      // All of them, or none, both mean everything: store that as empty.
+      item.tasks = now.size === tasks.length ? [] : tasks.filter((t) => now.has(t));
+      serverSettings.providersEdit = "list";
+      refreshSettingsState();
+      renderProviders();
+    });
+    label.append(box_, ` ${TASK_LABELS[task] || task}`);
+    box.append(label);
+  }
+  return box;
 }
 
 function resetSettingsEdits() {
@@ -1702,6 +1808,7 @@ function resetSettingsEdits() {
     ...item,
     pause: item.pause ?? "",
     reasoning: item.reasoning || "",
+    tasks: item.tasks || [],
     newKey: "",
     clearKey: false,
   }));
@@ -1883,7 +1990,30 @@ function renderProviders() {
         (v) => { item.pause = v; }),
       providerThinking(item, data.providers.reasoning || []),
     );
-    card.append(head, fields);
+    const foot = document.createElement("div");
+    foot.className = "ss-pfoot";
+    const stat = document.createElement("p");
+    stat.className = "ss-pstatus";
+    const cooling = (serverSettings.status[item.id] || {}).cooling_down;
+    stat.classList.toggle("warn", Boolean(cooling));
+    stat.textContent = providerStatusText(item);
+    item.statusLine = stat;
+    const test = providerButton(
+      item.testing ? "Testing…" : "Test",
+      "Send this provider one picture now, as entered here",
+      () => testProvider(item),
+      item.testing,
+    );
+    // Testing changes nothing, so it is allowed even when settings are read-only.
+    test.disabled = Boolean(item.testing);
+    foot.append(stat, test);
+    card.append(head, fields, providerTasks(item, data.providers.tasks || []), foot);
+    if (item.testResult) {
+      const result = document.createElement("p");
+      result.className = `ss-ptest ${item.testResult.ok ? "ok" : "error"}`;
+      result.textContent = item.testResult.text;
+      card.append(result);
+    }
     return card;
   });
 
@@ -1896,6 +2026,7 @@ function renderProviders() {
       key_set: false,
       pause: "",
       reasoning: "",
+      tasks: [],
       newKey: "",
       clearKey: false,
     });
@@ -2096,6 +2227,7 @@ async function saveServerSettings(e) {
         clear_key: item.clearKey,
         pause: String(item.pause ?? "").trim() || null,
         reasoning: item.reasoning || "",
+        tasks: item.tasks || [],
       }));
     }
     result = await post("/api/settings", payload);

@@ -636,6 +636,30 @@ def _new_providers(submitted, saved):
     return providers.dump(entries)
 
 
+def test_entry(raw):
+    """Turn one provider card, saved or not, into an entry to test, or raise.
+
+    The browser never has an API key to send, so a card that sends none uses
+    the key its id has, in the settings file or else in the running config.
+    """
+    if not isinstance(raw, dict):
+        raise ValueError("Send one provider to test.")
+    raw = dict(raw)
+    raw.pop("clear_key", None)
+    if not raw.get("api_key") and isinstance(raw.get("id"), str):
+        try:
+            known = _current_providers(read())
+        except ValueError:
+            known = []
+        from . import config
+
+        for item in [*known, *config.VISION_PROVIDERS]:
+            if item["id"] == raw["id"]:
+                raw["api_key"] = item["api_key"]
+                break
+    return providers.entry(raw, 1, 0.0)
+
+
 async def update(changes, reset, provider_list=None, reset_providers=False):
     """Save changes ({key: value}) and resets ([key]), or raise ValueError.
 
@@ -704,6 +728,7 @@ def view():
             "key_set": bool(item["api_key"]),
             "pause": item["pause"] if item["pause_set"] else None,
             "reasoning": item["reasoning"],
+            "tasks": item["tasks"],
         }
         for item in _current_providers(saved)
     ]
@@ -714,6 +739,7 @@ def view():
             "source": _providers_source(saved),
             "kinds": list(providers.KINDS),
             "reasoning": list(providers.REASONING),
+            "tasks": list(providers.TASKS),
             "defaults": providers.DEFAULTS,
         },
         "editable": editable(),

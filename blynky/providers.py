@@ -34,6 +34,9 @@ DEFAULTS = {
 # refuse the field for a model that cannot think.
 REASONING = ("none", "low", "medium", "high")
 
+# What a provider can be limited to. Leaving them all out means all of them.
+TASKS = ("describe", "identify", "summarize", "scenes")
+
 # More than this is a list nobody will wait to the end of.
 MAX_PROVIDERS = 8
 
@@ -108,6 +111,17 @@ def entry(raw, number, default_pause):
             f"{where}: reasoning must be one of {', '.join(REASONING)},"
             f" not {reasoning!r}."
         )
+    tasks = raw.get("tasks") or []
+    if not isinstance(tasks, list) or not all(isinstance(t, str) for t in tasks):
+        raise ValueError(f"{where}: tasks must be a list of names.")
+    tasks = [t.strip().lower() for t in tasks]
+    unknown = [t for t in tasks if t not in TASKS]
+    if unknown:
+        raise ValueError(
+            f"{where}: tasks must be among {', '.join(TASKS)}, not {unknown[0]!r}."
+        )
+    # Every task, in any order, is the same as none: keep it short.
+    tasks = [] if set(tasks) == set(TASKS) else [t for t in TASKS if t in tasks]
     return {
         "id": text["id"] or f"p{number}",
         "provider": kind,
@@ -118,6 +132,7 @@ def entry(raw, number, default_pause):
         # As entered, so the settings screen can show what was left default.
         "pause_set": pause is not None,
         "reasoning": reasoning,
+        "tasks": tasks,
     }
 
 
@@ -203,5 +218,7 @@ def dump(entries):
             kept["pause"] = item["pause"]
         if item.get("reasoning"):
             kept["reasoning"] = item["reasoning"]
+        if item.get("tasks"):
+            kept["tasks"] = item["tasks"]
         out.append(kept)
     return json.dumps(out, separators=(",", ":"))

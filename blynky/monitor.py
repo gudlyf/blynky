@@ -511,6 +511,7 @@ class Monitor:
             except Exception as error:  # noqa: BLE001 - never end the loop over this
                 _LOGGER.exception("retention sweep failed: %s", error)
             self._daily_tick()
+            self._catch_up()
 
             self._broadcast(
                 {
@@ -1222,6 +1223,21 @@ class Monitor:
     def _broadcast_backfill(self, running=None):
         """Tell every browser how the backlog stands, so the button keeps up."""
         self._broadcast({"type": "backfill", "backfill": self.backfill_status(running)})
+
+    def _catch_up(self):
+        """Describe what went undescribed while no vision model could answer.
+
+        Only after an outage has ended: a clip the model merely could not make
+        sense of is left to the attempt limit, not retried every poll.
+        """
+        if not config.BACKFILL or not vision.take_recovery():
+            return
+        status = self.start_backfill()
+        if status["pending"]:
+            _LOGGER.info(
+                "vision is answering again: describing %d clips it missed",
+                status["pending"],
+            )
 
     def start_backfill(self):
         """Begin describing saved clips that have none. Returns the status."""

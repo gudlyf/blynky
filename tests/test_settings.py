@@ -5,7 +5,7 @@ import os
 
 import pytest
 
-from blynky import settings
+from blynky import config, settings
 
 
 @pytest.fixture(autouse=True)
@@ -244,3 +244,53 @@ async def test_refuses_bad_provider_lists(client, listed, message):
     assert body["status"] == "error"
     assert message in body["message"]
     assert not settings.PATH.exists()
+
+
+async def test_saves_each_providers_tasks(client):
+    body = await _save_providers(
+        client, [{**LMSTUDIO, "tasks": ["identify"]}, {"provider": "ollama"}]
+    )
+    assert body["status"] == "ok", body
+    assert [p["tasks"] for p in body["providers"]["list"]] == [["identify"], []]
+    assert body["providers"]["tasks"] == ["describe", "identify", "summarize", "scenes"]
+
+
+async def test_provider_status(client):
+    response = await client.get("/api/providers/status")
+    body = await response.json()
+    assert [p["label"] for p in body["providers"]] == [
+        f"{p['provider']} {p['model']}" for p in config.VISION_PROVIDERS
+    ]
+
+
+async def test_provider_test_uses_the_saved_key(client, monkeypatch):
+    from blynky import vision
+
+    body = await _save_providers(client, [LMSTUDIO])
+    saved = body["providers"]["list"][0]
+    seen = {}
+
+    async def fake_test(session, entry, image=None):
+        seen.update(entry=entry, image=image)
+        return {"ok": True, "seconds": 0.1, "reply": "hello"}
+
+    monkeypatch.setattr(vision, "test", fake_test)
+    response = await client.post(
+        "/api/providers/test",
+        json={
+            "id": saved["id"],
+            "provider": "openai-compatible",
+            "url": "http://box:1234/v1",
+            "model": "qwen/qwen3.8-27b",
+        },
+    )
+    assert (await response.json())["reply"] == "hello"
+    assert seen["entry"]["api_key"] == "lm-key"
+    assert seen["image"] == b"still"
+
+
+async def test_provider_test_refuses_a_bad_card(client):
+    response = await client.post("/api/providers/test", json={"provider": "skynet"})
+    body = await response.json()
+    assert body["ok"] is False
+    assert "must be one of" in body["error"]
