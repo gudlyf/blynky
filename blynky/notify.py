@@ -250,6 +250,15 @@ def _auth():
     return {"Authorization": f"Bearer {config.NTFY_TOKEN}"}
 
 
+# What became of each motion event offered for a push, since start-up.
+_counts = {"sent": 0, "failed": 0, "skipped": 0}
+
+
+def counts():
+    """Return how many pushes were sent, failed, or skipped by the rules."""
+    return dict(_counts)
+
+
 def should_send(event):
     """Say whether this event is one to push, and why not when it is not."""
     if not config.NTFY_URL:
@@ -285,6 +294,8 @@ async def send(session, event, image=None, system=None):
     `system` is the Blink system the camera is on, for topic_url().
     """
     if not should_send(event):
+        if config.NTFY_URL:
+            _counts["skipped"] += 1
         return False
 
     subjects = event.get("subjects") or []
@@ -328,12 +339,15 @@ async def send(session, event, image=None, system=None):
         text = await response.text()
         if response.status >= 400:
             _LOGGER.error("ntfy returned %s: %s", response.status, text[:200])
+            _counts["failed"] += 1
             return False
     except asyncio.CancelledError:
         raise
     except Exception as error:  # noqa: BLE001 - a missed alert is not fatal
         _LOGGER.error("ntfy request failed: %s", error)
+        _counts["failed"] += 1
         return False
 
+    _counts["sent"] += 1
     _LOGGER.info("ntfy: %s - %s", event["camera"], summary[:80])
     return True

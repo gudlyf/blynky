@@ -35,12 +35,13 @@ os.environ.update(
 )
 
 from blynky import config, server  # noqa: E402
+from blynky.library import Library  # noqa: E402
 from blynky.people import People  # noqa: E402
 from blynky.scenes import Scenes  # noqa: E402
 
 
-class _FakeLibrary:
-    """One capture, so there is always a "newest still"."""
+class _FakeLibrary(Library):
+    """An empty archive that still offers one capture as the "newest still"."""
 
     def recent(self, limit, kind="motion"):
         """Return a single fake record."""
@@ -58,6 +59,12 @@ class FakeMonitor:
         self.learned = None
         self.session = None
         self.library = _FakeLibrary()
+        self.cameras = {}
+        self.last_poll = None
+
+    def backfill_status(self):
+        """Nothing is waiting for a description."""
+        return {"pending": 0, "running": False}
 
     async def reference_frame(self, record):
         """Return a stand-in still for any record."""

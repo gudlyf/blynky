@@ -318,6 +318,11 @@ AUTH_ENABLED = bool(AUTH_USER and AUTH_PASSWORD)
 # now and then never has to sign in again.
 AUTH_SESSION_DAYS = max(1, _int("AUTH_SESSION_DAYS", 365))
 
+# Lets a Prometheus scraper read /metrics without signing in, by sending
+# "Authorization: Bearer <token>". Unset, /metrics needs a login like
+# everything else (or nothing, with no login set up).
+METRICS_TOKEN = os.environ.get("METRICS_TOKEN", "").strip()
+
 # The key sessions are signed with, made on first use. Deleting it signs out
 # every device; so does changing AUTH_USER or AUTH_PASSWORD.
 SESSION_SECRET = DATA_DIR / ".session_secret"

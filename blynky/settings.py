@@ -451,6 +451,13 @@ GROUPS = [
                 "kind": "text",
                 "help": "Comma separated, such as nas.local. * turns the check off.",
             },
+            {
+                "key": "METRICS_TOKEN",
+                "label": "Metrics token",
+                "kind": "secret",
+                "help": "Lets Prometheus read /metrics without signing in, "
+                "sent as Authorization: Bearer <token>.",
+            },
         ],
     ),
 ]

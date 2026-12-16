@@ -14,7 +14,18 @@ from pathlib import Path
 from aiohttp import WSMsgType, web
 from slugify import slugify
 
-from . import auth, config, daily, email, guard, library, notify, settings, vision
+from . import (
+    auth,
+    config,
+    daily,
+    email,
+    guard,
+    library,
+    metrics,
+    notify,
+    settings,
+    vision,
+)
 
 _LOGGER = logging.getLogger(__name__)
 PACKAGE_DIR = Path(__file__).resolve().parent
@@ -629,6 +640,12 @@ async def provider_test(request):
     return web.json_response(result)
 
 
+async def prometheus(request):
+    """Serve the Prometheus metrics."""
+    text = metrics.render(request.app["monitor"])
+    return web.Response(text=text, content_type="text/plain", charset="utf-8")
+
+
 async def restart(request):
     """Restart Blynky, so saved settings take effect.
 
@@ -740,6 +757,7 @@ def create_app(monitor, gate=None):
     app.router.add_post("/api/settings", settings_screen)
     app.router.add_post("/api/restart", restart)
     app.router.add_get("/api/providers/status", provider_status)
+    app.router.add_get("/metrics", prometheus)
     app.router.add_post("/api/providers/test", provider_test)
     app.router.add_get("/ws", websocket)
     # Only the folders that hold pictures and clips. DATA_DIR itself also holds
