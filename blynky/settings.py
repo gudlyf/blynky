@@ -285,6 +285,16 @@ GROUPS = [
                 "default": "120",
             },
             {
+                "key": "NTFY_INCIDENT_GAP",
+                "label": "Group activity at a location (seconds)",
+                "kind": "int",
+                "default": "300",
+                "help": "Activity without a gap this long is one incident, "
+                "notified once, then again only for something new in it: a "
+                "stranger, a recognised person, another kind of subject. 0 "
+                "turns grouping off.",
+            },
+            {
                 "key": "NTFY_TIMEOUT",
                 "label": "Timeout (seconds)",
                 "kind": "int",

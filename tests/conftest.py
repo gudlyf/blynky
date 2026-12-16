@@ -62,6 +62,10 @@ class FakeMonitor:
         self.cameras = {}
         self.last_poll = None
 
+    def rule_cameras(self):
+        """No cameras."""
+        return []
+
     def backfill_status(self):
         """Nothing is waiting for a description."""
         return {"pending": 0, "running": False}

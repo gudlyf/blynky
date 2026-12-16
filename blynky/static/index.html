@@ -142,6 +142,9 @@
         </select>
       </label>
       <p class="menu-note" id="ntfy-note" aria-live="polite"></p>
+      <button type="button" class="menu-item" id="open-rules">
+        <svg class="icon" aria-hidden="true"><use href="#i-bell"/></svg>Notification rules…
+      </button>
     </div>
     <div id="email-group" class="menu-group" hidden>
       <label class="menu-label" for="email-to" title="List of email addresses, separated by comma">Email</label>
@@ -445,6 +448,25 @@
         <button type="submit" class="btn primary" value="ok">Add person</button>
       </div>
     </form>
+  </dialog>
+
+  <!-- Per-camera notification rules: snooze, quiet hours, what is worth a push. -->
+  <dialog class="sheet wide" id="rules-dialog" aria-labelledby="rules-title">
+    <div class="sheet-body">
+      <div class="sheet-head">
+        <h2 id="rules-title">Notification rules</h2>
+        <button type="button" class="icon-btn" data-close aria-label="Close">
+          <svg class="icon" aria-hidden="true"><use href="#i-close"/></svg>
+        </button>
+      </div>
+      <p class="hint">Each camera can be snoozed, kept quiet at set hours
+        (in its location's time), or limited to people or to people nobody
+        recognised. Changes apply straight away, for everyone. Activity at a
+        location is also grouped: one push when it starts, and more only for
+        something new.</p>
+      <p class="rules-status" id="rules-status" aria-live="polite"></p>
+      <div class="rules-list" id="rules-list"></div>
+    </div>
   </dialog>
 
   <!-- Who is enrolled, and the frames they are recognised by. -->

@@ -23,6 +23,7 @@ from . import (
     library,
     metrics,
     notify,
+    rules,
     settings,
     vision,
 )
@@ -597,6 +598,31 @@ async def ntfy(request):
     return web.json_response(notify.status())
 
 
+async def notify_rules(request):
+    """Return each camera's notification rules, or change some of them.
+
+    POST {"cameras": [slug, ...], "snooze_hours": 4, "quiet": "22:00-06:00",
+    "only": "unknown"}; any of the last three may be left out.
+    """
+    monitor = request.app["monitor"]
+    if request.method == "POST":
+        body = await _json_object(request)
+        changes = {
+            key: body[key] for key in ("snooze_hours", "quiet", "only") if key in body
+        }
+        try:
+            await rules.update(body.get("cameras"), changes)
+        except ValueError as error:
+            return web.json_response({"status": "error", "message": str(error)})
+    return web.json_response(
+        {
+            "status": "ok",
+            "configured": bool(config.NTFY_URL),
+            "cameras": rules.view(monitor.rule_cameras()),
+        }
+    )
+
+
 async def email_settings(request):
     """Get or set the shared recipient address(es).
 
@@ -779,6 +805,8 @@ def create_app(monitor, gate=None):
     app.router.add_post("/api/daily/{slug}/{day}", summarize_day)
     app.router.add_get("/api/ntfy", ntfy)
     app.router.add_post("/api/ntfy", ntfy)
+    app.router.add_get("/api/notify/rules", notify_rules)
+    app.router.add_post("/api/notify/rules", notify_rules)
     app.router.add_get("/api/email", email_settings)
     app.router.add_post("/api/email", email_settings)
     app.router.add_get("/api/settings", settings_screen)

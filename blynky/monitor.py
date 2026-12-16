@@ -27,6 +27,7 @@ from . import (
     notify,
     people,
     retention,
+    rules,
     scenes,
     vision,
 )
@@ -273,6 +274,7 @@ class Monitor:
         if config.SCENE_MEMORY:
             await self.scenes.load()
         await notify.load()
+        await rules.load()
         await email.load()
         await self.daily.load()
         self.start_thumbnails()
@@ -900,6 +902,14 @@ class Monitor:
                     former = former[len(prefix) :]
                 # Never take a label a camera answers to today.
                 table.setdefault(to_alphanumeric(former), camera.name)
+
+    def rule_cameras(self):
+        """Return (slug, name, system) for every camera, for notification rules."""
+        found = [
+            (slugify(name), name, entry.get("sync") or "")
+            for name, entry in self.cameras.items()
+        ]
+        return sorted(found, key=lambda item: (item[2].lower(), item[1].lower()))
 
     def _slugs(self, name):
         """Return every archive directory name a camera's captures may be under."""
@@ -1633,11 +1643,13 @@ class Monitor:
         # Working through the backlog must never notify. Those clips are days
         # or weeks old, and a phone buzzing fifty times says nothing useful.
         if not backfill:
+            system = (self.cameras.get(event["camera"]) or {}).get("sync")
             await notify.send(
                 self.session,
                 event,
                 image=images[-1] if images else None,
-                system=(self.cameras.get(event["camera"]) or {}).get("sync"),
+                system=system,
+                zone=self.daily.location_zone(system),
             )
 
         # Last, so a relearning this tips over cannot hold the model while the

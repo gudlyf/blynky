@@ -371,6 +371,12 @@ NTFY_SKIP_KNOWN = os.environ.get("NTFY_SKIP_KNOWN") == "1"
 # facing a swaying branch would otherwise spend the daily quota by morning.
 NTFY_COOLDOWN = _int("NTFY_COOLDOWN", 120)
 
+# Seconds without activity at a location (a Blink system) that end an
+# incident. Within one, a push goes out only for something new: a kind of
+# subject, a person recognised, or somebody unrecognised, not yet pushed
+# about. 0 turns grouping off, leaving only NTFY_COOLDOWN per camera.
+NTFY_INCIDENT_GAP = _int("NTFY_INCIDENT_GAP", 300)
+
 # Where a pause set from the settings menu is kept, so a restart does not
 # quietly turn notifications back on before the time someone asked for.
 NTFY_STATE = DATA_DIR / "ntfy.json"

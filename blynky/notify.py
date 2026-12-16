@@ -17,7 +17,7 @@ from urllib.parse import quote
 from aiohttp import ClientTimeout
 from slugify import slugify
 
-from . import config
+from . import config, rules
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -259,44 +259,119 @@ def counts():
     return dict(_counts)
 
 
-def should_send(event):
-    """Say whether this event is one to push, and why not when it is not."""
+_NOTED = {
+    "snoozed",
+    "quiet hours",
+    "people only",
+    "unknown people only",
+    "same incident",
+}
+
+# The incident at each site (Blink system): activity that keeps going without
+# a gap of NTFY_INCIDENT_GAP seconds is one incident, and a push only goes out
+# for one when it starts or when something new turns up in it. A crew working
+# all morning is one notification, not forty; a stranger arriving among them
+# is still news.
+_incidents = {}
+
+
+def _news(event):
+    """Return the things in an event a push could be about."""
+    subjects = event.get("subjects") or ()
+    found = {f"subject:{s}" for s in subjects if s in config.NTFY_SUBJECTS}
+    found |= {f"who:{name}" for name in event.get("who") or ()}
+    if "person" in subjects and not event.get("who"):
+        found.add("unknown")
+    return found
+
+
+def _incident(site, event, now):
+    """Return the open incident at a site and what this event adds to it.
+
+    (None, news) when there is no open incident.
+    """
+    if config.NTFY_INCIDENT_GAP <= 0:
+        return None, _news(event)
+    current = _incidents.get(site)
+    if current is None or now - current["last"] > config.NTFY_INCIDENT_GAP:
+        return None, _news(event)
+    return current, _news(event) - current["seen"]
+
+
+def should_send(event, system=None, zone=None):
+    """Say whether this event is one to push. Returns (bool, reason)."""
     if not config.NTFY_URL:
-        return False
+        return False, "no ntfy topic"
     if _paused():
         _LOGGER.debug("ntfy: paused, staying quiet about %s", event["camera"])
-        return False
+        return False, "paused"
     subjects = event.get("subjects")
     if subjects is None:
         # The model never said what it saw. Guessing from prose is fine for
         # highlighting a word; it is not good enough to wake a phone.
-        return False
+        return False, "not described"
     if not any(name in subjects for name in config.NTFY_SUBJECTS):
-        return False
+        return False, "nothing to report"
     # The point of recognising anyone at all: a household member coming home
     # is not news, and being told about it every time is how someone learns to
     # swipe these away without reading them.
     if config.NTFY_SKIP_KNOWN and event.get("who"):
         _LOGGER.debug("ntfy: %s recognised, staying quiet", ", ".join(event["who"]))
-        return False
+        return False, "recognised"
+    held = rules.check(event, zone)
+    if held:
+        _LOGGER.debug("ntfy: %s held back: %s", event["camera"], held)
+        return False, held
 
     now = time.monotonic()
+    site = system or event["camera"]
+    current, news = _incident(site, event, now)
+    if current is not None:
+        # Still the same goings-on. Only something new is worth a buzz, and
+        # that is worth one even inside the camera's cooldown.
+        current["last"] = now
+        if not news:
+            _LOGGER.debug("ntfy: %s is more of the same incident", event["camera"])
+            return False, "same incident"
+        return True, "new in incident"
+
     last = _last_sent.get(event["camera"])
     if last is not None and now - last < config.NTFY_COOLDOWN:
         _LOGGER.debug("ntfy: %s still in cooldown", event["camera"])
-        return False
-    return True
+        return False, "cooldown"
+    return True, "new incident"
 
 
-async def send(session, event, image=None, system=None):
+def _remember(event, system, now):
+    """Note what a push just said, so the rest of its incident stays quiet."""
+    if config.NTFY_INCIDENT_GAP <= 0:
+        return
+    site = system or event["camera"]
+    current, _ = _incident(site, event, now)
+    if current is None:
+        current = _incidents[site] = {"last": now, "seen": set(), "pushes": 0}
+    current["last"] = now
+    current["seen"] |= _news(event)
+    current["pushes"] += 1
+
+
+async def send(session, event, image=None, system=None, zone=None):
     """Push one event to ntfy. Returns True if it was accepted.
 
-    `system` is the Blink system the camera is on, for topic_url().
+    `system` is the Blink system the camera is on, for topic_url() and for
+    grouping activity into incidents; `zone` is that system's time zone, for
+    quiet hours.
     """
-    if not should_send(event):
+    ok, why = should_send(event, system, zone)
+    if not ok:
         if config.NTFY_URL:
             _counts["skipped"] += 1
+            # The everyday reasons stay out of the log; what a rule or an
+            # incident held back is worth seeing, or they look broken.
+            log = _LOGGER.info if why in _NOTED else _LOGGER.debug
+            log("ntfy: not pushing %s: %s", event["camera"], why)
         return False
+    _remember(event, system, time.monotonic())
 
     subjects = event.get("subjects") or []
     known = event.get("who") or []

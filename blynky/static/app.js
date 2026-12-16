@@ -2333,6 +2333,189 @@ function setupServerSettings() {
   el("ss-restart").addEventListener("click", restartServer);
 }
 
+// Notification rules, per camera. Saved on every change: there is no draft
+// to lose, and each change is small.
+const SNOOZES = [
+  ["", "Not snoozed"],
+  ["1", "Snooze 1 hour"],
+  ["4", "Snooze 4 hours"],
+  ["8", "Snooze 8 hours"],
+  ["12", "Snooze 12 hours"],
+  ["24", "Snooze 24 hours"],
+  ["72", "Snooze 3 days"],
+  ["168", "Snooze 1 week"],
+];
+const ONLY_LABELS = [
+  ["", "Anything notifiable"],
+  ["people", "Only people"],
+  ["unknown", "Only unrecognised people"],
+];
+
+let notifyRules = [];
+
+async function openRules() {
+  hideMenu();
+  el("rules-list").replaceChildren();
+  setRulesStatus("Loading…");
+  showModal(el("rules-dialog"));
+  try {
+    const body = await getJSON("/api/notify/rules");
+    notifyRules = body.cameras || [];
+    setRulesStatus(
+      body.configured ? "" : "Push notifications are not set up (NTFY_URL), so these do nothing yet."
+    );
+  } catch (err) {
+    setRulesStatus("Could not load the rules.", true);
+    return;
+  }
+  renderRules();
+}
+
+function setRulesStatus(text, error = false) {
+  const status = el("rules-status");
+  status.textContent = text;
+  status.hidden = !text;
+  status.classList.toggle("error", error);
+}
+
+async function saveRules(cameras, changes) {
+  setRulesStatus("Saving…");
+  let body;
+  try {
+    body = await post("/api/notify/rules", { cameras, ...changes });
+  } catch (err) {
+    setRulesStatus("The server is unreachable.", true);
+    return;
+  }
+  if (body.status !== "ok") {
+    setRulesStatus(body.message || "The server said no.", true);
+  } else {
+    notifyRules = body.cameras || notifyRules;
+    setRulesStatus("Saved.");
+    setTimeout(() => {
+      if (el("rules-status").textContent === "Saved.") setRulesStatus("");
+    }, 2000);
+  }
+  renderRules();
+}
+
+function ruleSelect(options, value, label, onChange) {
+  const select = document.createElement("select");
+  select.setAttribute("aria-label", label);
+  for (const [v, text] of options) {
+    const option = document.createElement("option");
+    option.value = v;
+    option.textContent = text;
+    select.append(option);
+  }
+  select.value = value;
+  select.addEventListener("change", () => onChange(select.value));
+  return select;
+}
+
+function snoozeControl(cameras, until, label) {
+  const options = until
+    ? [["keep", `Snoozed until ${friendlyTime(until)}`], ["0", "End snooze"], ...SNOOZES.slice(1)]
+    : SNOOZES;
+  return ruleSelect(options, until ? "keep" : "", label, (value) => {
+    if (value === "keep" || value === "") return;
+    saveRules(cameras, { snooze_hours: Number(value) });
+  });
+}
+
+function quietControl(rule) {
+  const box = document.createElement("span");
+  box.className = "rule-quiet";
+  const [from, to] = (rule.quiet || "-").split("-");
+  const start = document.createElement("input");
+  start.type = "time";
+  start.value = from || "";
+  start.setAttribute("aria-label", `Quiet from, ${rule.camera}`);
+  const end = document.createElement("input");
+  end.type = "time";
+  end.value = to || "";
+  end.setAttribute("aria-label", `Quiet until, ${rule.camera}`);
+  const apply = () => {
+    if (!start.value && !end.value) {
+      if (rule.quiet) saveRules([rule.slug], { quiet: "" });
+      return;
+    }
+    if (start.value && end.value && start.value !== end.value) {
+      saveRules([rule.slug], { quiet: `${start.value}-${end.value}` });
+    }
+  };
+  start.addEventListener("change", apply);
+  end.addEventListener("change", apply);
+  const label = document.createElement("span");
+  label.textContent = "Quiet";
+  const dash = document.createElement("span");
+  dash.textContent = "–";
+  box.append(label, start, dash, end);
+  if (rule.quiet) {
+    const clear = document.createElement("button");
+    clear.type = "button";
+    clear.className = "ss-reset";
+    clear.textContent = "Clear";
+    clear.addEventListener("click", () => saveRules([rule.slug], { quiet: "" }));
+    box.append(clear);
+  }
+  return box;
+}
+
+function renderRules() {
+  const list = el("rules-list");
+  if (!notifyRules.length) {
+    const empty = document.createElement("p");
+    empty.className = "people-empty";
+    empty.textContent = "No cameras yet.";
+    list.replaceChildren(empty);
+    return;
+  }
+  const sites = new Map();
+  for (const rule of notifyRules) {
+    if (!sites.has(rule.site)) sites.set(rule.site, []);
+    sites.get(rule.site).push(rule);
+  }
+  const blocks = [];
+  for (const [site, cameras] of sites) {
+    const section = document.createElement("section");
+    section.className = "rules-site";
+    const head = document.createElement("div");
+    head.className = "rules-site-head";
+    const title = document.createElement("strong");
+    title.textContent = site || "Cameras";
+    const all = ruleSelect(
+      [["", `Snooze every camera here…`], ...SNOOZES.slice(1), ["0", "End every snooze here"]],
+      "",
+      `Snooze every camera at ${site || "this location"}`,
+      (value) => {
+        if (value !== "") saveRules(cameras.map((c) => c.slug), { snooze_hours: Number(value) });
+      }
+    );
+    head.append(title, all);
+    section.append(head);
+    for (const rule of cameras) {
+      const row = document.createElement("div");
+      row.className = "rule-row";
+      row.classList.toggle("snoozed", Boolean(rule.snooze_until));
+      const name = document.createElement("span");
+      name.className = "rule-camera";
+      name.textContent = rule.camera;
+      row.append(
+        name,
+        snoozeControl([rule.slug], rule.snooze_until, `Snooze ${rule.camera}`),
+        ruleSelect(ONLY_LABELS, rule.only || "", `What ${rule.camera} notifies about`, (value) =>
+          saveRules([rule.slug], { only: value })
+        ),
+        quietControl(rule),
+      );
+      section.append(row);
+    }
+    blocks.push(section);
+  }
+  list.replaceChildren(...blocks);
+}
+
 // Everyone enrolled, with the frames they are recognised by. A frame that
 // shows the wrong person teaches the model the wrong thing, and until now
 // there was no way to take one back.
@@ -3863,6 +4046,7 @@ function setupSettings() {
   setupNtfy();
   setupDaily();
   el("open-people").addEventListener("click", openPeople);
+  el("open-rules").addEventListener("click", openRules);
   setupServerSettings();
   setupScene();
   el("open-help").addEventListener("click", openHelp);
