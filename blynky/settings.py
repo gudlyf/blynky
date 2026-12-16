@@ -323,6 +323,14 @@ GROUPS = [
                 "default": "high",
             },
             {
+                "key": "IDENTIFY_CAMERA_CONFIDENCE",
+                "label": "Least confidence, per camera",
+                "kind": "text",
+                "help": "Overrides the above for some cameras, such as "
+                "Front Door=medium, Garage=high. A person's own setting, in "
+                "Known people, wins over both.",
+            },
+            {
                 "key": "MAX_REFERENCES",
                 "label": "Reference frames per person",
                 "kind": "int",

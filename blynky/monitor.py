@@ -82,9 +82,36 @@ def _parse(stamp):
 _CONFIDENCE = ("low", "medium", "high")
 
 
-def _confident_enough(confidence):
+def _camera_floors():
+    """Read IDENTIFY_CAMERA_CONFIDENCE ("Front Door=low, garage=medium")."""
+    floors = {}
+    for part in config.IDENTIFY_CAMERA_CONFIDENCE.split(","):
+        camera, _, level = part.partition("=")
+        camera, level = camera.strip(), level.strip().lower()
+        if camera and level in _CONFIDENCE:
+            floors[slugify(camera)] = level
+    return floors
+
+
+def _floor(person_floor="", camera=""):
+    """Return the confidence a name needs, or None if anything goes.
+
+    The person's own setting, else the camera's, else IDENTIFY_MIN_CONFIDENCE.
+    """
+    for level in (
+        person_floor,
+        _camera_floors().get(slugify(camera or "")),
+        config.IDENTIFY_MIN_CONFIDENCE.strip().lower(),
+    ):
+        if level:
+            return level if level in _CONFIDENCE else None
+    return None
+
+
+def _confident_enough(confidence, floor=None):
     """Say whether an identification is sure enough to be recorded."""
-    floor = config.IDENTIFY_MIN_CONFIDENCE.strip().lower()
+    if floor is None:
+        floor = _floor()
     if floor not in _CONFIDENCE:
         return True
     if confidence not in _CONFIDENCE:
@@ -1685,9 +1712,34 @@ class Monitor:
             named.append(name)
         record["who"] = sorted(named)
         record["who_confidence"] = "confirmed"
+        record["who_suggested"] = [
+            n for n in record.get("who_suggested") or () if n != name
+        ]
+        record["who_rejected"] = [
+            n for n in record.get("who_rejected") or () if n != name
+        ]
         await library.write_sidecar(record)
         # Old capture, new information: the same shape as a late description,
         # so timelines update the row in place rather than treating it as news.
+        self._broadcast({"type": "summary", "event": record, "backfill": True})
+        return record
+
+    async def reject_person(self, record, name):
+        """Record that somebody said a capture does not show this person."""
+        rejected = list(record.get("who_rejected") or [])
+        if name not in rejected:
+            rejected.append(name)
+        record["who_rejected"] = sorted(rejected)
+        record["who_suggested"] = [
+            n for n in record.get("who_suggested") or () if n != name
+        ]
+        if not record["who_suggested"]:
+            record["who_suggested_confidence"] = None
+        if name in (record.get("who") or ()):
+            record["who"] = [n for n in record["who"] if n != name]
+            if not record["who"]:
+                record["who_confidence"] = None
+        await library.write_sidecar(record)
         self._broadcast({"type": "summary", "event": record, "backfill": True})
         return record
 
@@ -1725,24 +1777,36 @@ class Monitor:
             return
 
         # Only names actually enrolled: a paraphrase or an invented one must
-        # never reach the UI looking like somebody was recognised.
-        named = self.people.resolve(result["who"])
-        if named and not _confident_enough(result["confidence"]):
+        # never reach the UI looking like somebody was recognised. Nor a name
+        # somebody already said this is not.
+        rejected = set(event.get("who_rejected") or ())
+        named = [n for n in self.people.resolve(result["who"]) if n not in rejected]
+        confidence = result["confidence"]
+        sure, unsure = [], []
+        for name in named:
+            floor = _floor(self.people.min_confidence(name), event.get("slug"))
+            (sure if _confident_enough(confidence, floor) else unsure).append(name)
+        if unsure:
             _LOGGER.info(
                 "%s: %s guess for %s not confident enough - treating as unknown",
                 event["camera"],
-                result["confidence"],
-                ", ".join(named),
+                confidence,
+                ", ".join(unsure),
             )
-            named = []
 
         if event.get("who_confidence") == "confirmed":
             # Somebody already said who this is. A guess does not get to
             # overrule them.
             return
 
+        named = sure
+        # Kept, but apart: not enough to name anyone, or to change who gets
+        # notified, but enough for the viewer to ask "is this them?" - a yes
+        # adds the frame as an example, which is how the next guess improves.
+        event["who_suggested"] = unsure
+        event["who_suggested_confidence"] = confidence if unsure else None
         event["who"] = named
-        event["who_confidence"] = result["confidence"] if named else None
+        event["who_confidence"] = confidence if named else None
         if event["who"]:
             _LOGGER.info(
                 "%s: looks like %s (%s) - %s",

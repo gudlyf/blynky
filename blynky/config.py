@@ -211,6 +211,11 @@ IDENTIFY_TIMEOUT = _int("IDENTIFY_TIMEOUT", 240)
 # medium-confidence match on evidence as thin as "lean build and dark hair".
 IDENTIFY_MIN_CONFIDENCE = os.environ.get("IDENTIFY_MIN_CONFIDENCE", "high")
 
+# Per-camera overrides of IDENTIFY_MIN_CONFIDENCE, such as
+# "Front Door=medium, Garage=high". A person's own setting (in the people
+# dialog) wins over both.
+IDENTIFY_CAMERA_CONFIDENCE = os.environ.get("IDENTIFY_CAMERA_CONFIDENCE", "")
+
 IDENTIFY_SYSTEM_PROMPT = (
     "You identify whether a person in security camera footage is someone "
     "already known. You are shown labeled reference images of known people, "

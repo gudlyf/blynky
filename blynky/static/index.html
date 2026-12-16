@@ -17,7 +17,7 @@
   <script src="/static/theme.js"></script>
   <!-- The ?v= is for browsers still holding a copy cached before the server
        sent Cache-Control; since then every load revalidates anyway. -->
-  <link rel="stylesheet" href="/static/style.css?v=6">
+  <link rel="stylesheet" href="/static/style.css?v=7">
 </head>
 <body>
   <!-- Icons, drawn once and referenced by <use>. -->
@@ -422,6 +422,7 @@
          resolution these cameras actually produce. -->
     <div class="viewer-who" id="viewer-who">
       <span class="who-guess" id="who-guess" hidden></span>
+      <span class="who-suggest" id="who-suggest" hidden></span>
       <div class="who-tag">
         <span class="who-label" id="who-label">Who is this?</span>
         <span class="who-people" id="who-people"></span>
@@ -606,6 +607,6 @@
     </form>
   </div>
 
-  <script src="/static/app.js?v=5"></script>
+  <script src="/static/app.js?v=6"></script>
 </body>
 </html>

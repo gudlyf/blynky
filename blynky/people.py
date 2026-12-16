@@ -92,6 +92,7 @@ class People:
                     "slug": slug,
                     "name": person["name"],
                     "notes": person.get("notes") or "",
+                    "min_confidence": person.get("min_confidence") or "",
                     "references": [
                         {
                             "file": ref["file"],
@@ -154,6 +155,25 @@ class People:
             if match and match not in out:
                 out.append(match)
         return out
+
+    def min_confidence(self, name):
+        """Return how sure the model must be about this person, or "" for default."""
+        for person in self._people.values():
+            if person["name"] == name:
+                return person.get("min_confidence") or ""
+        return ""
+
+    async def set_min_confidence(self, slug, level):
+        """Set how sure the model must be to name this person ("" for default)."""
+        person = self._people.get(slug)
+        if person is None:
+            raise ValueError("no such person")
+        level = (level or "").strip().lower()
+        if level not in ("", "low", "medium", "high"):
+            raise ValueError("confidence must be low, medium or high")
+        person["min_confidence"] = level
+        await self._save(slug)
+        return person
 
     async def add(self, name, notes=""):
         """Create a person, or return the existing one of that name."""

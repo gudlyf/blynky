@@ -331,6 +331,32 @@ async def enroll(request):
     )
 
 
+async def reject_person(request):
+    """Record that one capture does not show a person the model suggested."""
+    monitor = request.app["monitor"]
+    record = monitor.library.find(request.match_info["event_id"])
+    if record is None:
+        raise web.HTTPNotFound(reason="unknown capture")
+    body = await _json_object(request)
+    name = _text(body, "reject").strip()
+    if not name:
+        raise web.HTTPBadRequest(reason="say who it is not")
+    return web.json_response(await monitor.reject_person(record, name))
+
+
+async def update_person(request):
+    """Change one person's settings: for now, how sure a match must be."""
+    monitor = request.app["monitor"]
+    body = await _json_object(request)
+    try:
+        await monitor.people.set_min_confidence(
+            request.match_info["slug"], _text(body, "min_confidence")
+        )
+    except ValueError as error:
+        return web.json_response({"status": "error", "message": str(error)})
+    return web.json_response({"status": "ok", "people": monitor.people.all()})
+
+
 async def forget_person(request):
     """Remove one person, or one of their reference frames."""
     monitor = request.app["monitor"]
@@ -736,6 +762,8 @@ def create_app(monitor, gate=None):
     app.router.add_get("/api/people", known_people)
     app.router.add_post("/api/people", enroll)
     app.router.add_delete("/api/people/{slug}", forget_person)
+    app.router.add_post("/api/people/{slug}", update_person)
+    app.router.add_post("/api/library/event/{event_id}/who", reject_person)
     app.router.add_get("/api/scenes/{slug}", scene)
     app.router.add_post("/api/scenes/{slug}", scene)
     app.router.add_get("/api/backfill", backfill)

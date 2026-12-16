@@ -1583,6 +1583,34 @@ function renderWho(record) {
         }`;
   }
 
+  // A guess below the bar: not shown as anyone, but worth one click to
+  // settle. Yes keeps the frame as an example; no stops it being guessed.
+  const suggest = el("who-suggest");
+  const suggested = (record.who_suggested || []).filter((n) => !named.includes(n));
+  suggest.hidden = suggested.length === 0;
+  suggest.replaceChildren();
+  for (const name of suggested) {
+    const text = document.createElement("span");
+    text.textContent = `Might be ${name}${
+      record.who_suggested_confidence ? ` (${record.who_suggested_confidence} confidence)` : ""
+    }?`;
+    const yes = document.createElement("button");
+    yes.type = "button";
+    yes.className = "who-pick";
+    yes.textContent = "Yes";
+    yes.title = `Confirm it is ${name}, and keep this frame as an example`;
+    yes.disabled = who.loading;
+    yes.addEventListener("click", () => tagPerson(name, record));
+    const no = document.createElement("button");
+    no.type = "button";
+    no.className = "who-pick";
+    no.textContent = "No";
+    no.title = `It is not ${name}`;
+    no.disabled = who.loading;
+    no.addEventListener("click", () => rejectPerson(name, record));
+    suggest.append(text, yes, no);
+  }
+
   // "Who is this?" is the wrong question of a clip with two people in it.
   el("who-label").textContent = crowded(record)
     ? `Who is in this? (${record.people_count} people)`
@@ -1642,6 +1670,30 @@ async function tagPerson(name, record) {
     showMessage("Could not save that", "The server is unreachable.");
   }
 
+  who.loading = false;
+  renderWho(record);
+  showWhoNote(note);
+}
+
+async function rejectPerson(name, record) {
+  if (who.loading) return;
+  who.loading = true;
+  renderWho(record);
+  let note = "";
+  try {
+    const result = await post(
+      `/api/library/event/${encodeURIComponent(record.id)}/who`,
+      { reject: name }
+    );
+    if (result && result.id) {
+      Object.assign(record, result);
+      note = `Noted: not ${name}.`;
+    } else {
+      showMessage("Could not save that", (result && result.message) || "The server said no.");
+    }
+  } catch (err) {
+    showMessage("Could not save that", "The server is unreachable.");
+  }
   who.loading = false;
   renderWho(record);
   showWhoNote(note);
@@ -2324,7 +2376,24 @@ function renderPeopleList() {
       confirmClick(forget, "Forget them?", () =>
         forgetPerson(person.slug, null, `Forgot ${person.name}.`)
       );
-      head.append(name, count, forget);
+      const floor = document.createElement("select");
+      floor.className = "person-floor";
+      floor.title = "How sure the model must be before it names " + person.name;
+      floor.setAttribute("aria-label", `Confidence needed to name ${person.name}`);
+      for (const [value, text] of [
+        ["", "Default confidence"],
+        ["low", "Name at low confidence"],
+        ["medium", "Name at medium confidence"],
+        ["high", "Name only at high confidence"],
+      ]) {
+        const option = document.createElement("option");
+        option.value = value;
+        option.textContent = text;
+        floor.append(option);
+      }
+      floor.value = person.min_confidence || "";
+      floor.addEventListener("change", () => setPersonFloor(person, floor));
+      head.append(name, count, floor, forget);
 
       const refs = document.createElement("div");
       refs.className = "refs";
@@ -2352,6 +2421,26 @@ function renderPeopleList() {
       return box;
     })
   );
+}
+
+async function setPersonFloor(person, select) {
+  select.disabled = true;
+  try {
+    const result = await post(`/api/people/${encodeURIComponent(person.slug)}`, {
+      min_confidence: select.value,
+    });
+    if (result.status === "ok") {
+      who.people = result.people || who.people;
+      person.min_confidence = select.value;
+    } else {
+      select.value = person.min_confidence || "";
+      showMessage("Could not save that", result.message || "The server said no.");
+    }
+  } catch (err) {
+    select.value = person.min_confidence || "";
+    showMessage("Could not save that", "The server is unreachable.");
+  }
+  select.disabled = false;
 }
 
 async function forgetPerson(slug, reference, done) {
