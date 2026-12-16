@@ -630,6 +630,7 @@ class Library:
         limit=60,
         until=None,
         starred=False,
+        since=None,
     ):
         """Page through the archive, newest first.
 
@@ -652,6 +653,8 @@ class Library:
             if subject and subject not in (record["subjects"] or ()):
                 continue
             if until and (parse_stamp(record["stamp"]) or _EPOCH) > until:
+                continue
+            if since and (parse_stamp(record["stamp"]) or _EPOCH) < since:
                 continue
             if tags and not tags.issubset(record["tags"]):
                 continue

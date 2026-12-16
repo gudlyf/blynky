@@ -60,7 +60,7 @@ const days = { slug: null, list: [], more: false, loading: false, busy: new Set(
 
 // The library view is a separate, paged read of everything on disk. It keeps
 // its own list because the live feed above is only ever the recent tail.
-const NO_FILTERS = { camera: "", kind: "", subject: "", q: "", until: "", starred: "" };
+const NO_FILTERS = { camera: "", kind: "", subject: "", q: "", since: "", until: "", starred: "" };
 
 const lib = {
   open: false,
@@ -1147,6 +1147,9 @@ async function loadLibraryPage() {
   if (lib.filters.subject) params.set("subject", lib.filters.subject);
   if (lib.filters.q) params.set("q", lib.filters.q);
   if (lib.filters.until) params.set("until", endOfDay(lib.filters.until, viewZone()));
+  if (lib.filters.since) {
+    params.set("since", new Date(homeMidnight(lib.filters.since, viewZone())).toISOString());
+  }
   if (lib.filters.starred) params.set("starred", "1");
   if (lib.next) params.set("cursor", lib.next);
   params.set("limit", String(state.pageSize));
@@ -1327,6 +1330,7 @@ function setFilterControls() {
   el("filter-subject").value = lib.filters.subject;
   el("filter-search").value = lib.filters.q;
   el("filter-until").value = lib.filters.until;
+  el("filter-since").value = lib.filters.since;
   el("filter-starred").setAttribute("aria-pressed", String(Boolean(lib.filters.starred)));
   el("filter-clear").hidden = !hasFilters();
 }
@@ -1342,6 +1346,9 @@ function setUntilBounds() {
   const { oldest, newest } = lib.span || {};
   until.min = oldest ? localDate(oldest, viewZone()) : "";
   until.max = newest ? localDate(newest, viewZone()) : "";
+  const since = el("filter-since");
+  since.min = until.min;
+  since.max = until.max;
 }
 
 function applyFilters() {
@@ -1351,6 +1358,7 @@ function applyFilters() {
   lib.filters.subject = el("filter-subject").value;
   lib.filters.q = el("filter-search").value.trim();
   lib.filters.until = el("filter-until").value;
+  lib.filters.since = el("filter-since").value;
   el("filter-starred").setAttribute("aria-pressed", String(Boolean(lib.filters.starred)));
   el("filter-clear").hidden = !hasFilters();
   syncHistory("replace");
@@ -1429,6 +1437,49 @@ function applyStar(record) {
   if (tile) setStar(tile, record.starred);
   if (lib.viewing === at) setStar(el("viewer-star"), record.starred);
   if (lib.open) loadStats();
+}
+
+// A question in plain words, turned into the filters above by the vision
+// model. The filters are then just filters: shown, and changeable.
+async function askLibrary() {
+  const input = el("filter-search");
+  const question = input.value.trim().replace(/\?+$/, "").trim();
+  if (!question) {
+    input.focus();
+    return;
+  }
+  const button = el("filter-ask");
+  button.disabled = true;
+  button.textContent = "Asking…";
+  let body;
+  try {
+    body = await post("/api/library/ask", {
+      question,
+      zone: homeZone || Intl.DateTimeFormat().resolvedOptions().timeZone || "",
+    });
+  } catch (err) {
+    body = { status: "error", message: "The server is unreachable." };
+  }
+  button.disabled = false;
+  button.textContent = "Ask";
+  if (body.status !== "ok") {
+    showMessage("Could not answer that", body.message || "The server said no.");
+    return;
+  }
+  const f = body.filters || {};
+  lib.filters = {
+    ...NO_FILTERS,
+    camera: f.camera || "",
+    subject: f.subject || "",
+    q: f.q || "",
+    since: f.since || "",
+    until: f.until || "",
+    starred: f.starred || "",
+  };
+  setFilterControls();
+  syncHistory("replace");
+  setUntilBounds();
+  reloadLibrary();
 }
 
 function clearFilters() {
@@ -3573,12 +3624,13 @@ function mergeIntoLibrary(record) {
 }
 
 function matchesFilters(record) {
-  const { camera, kind, subject, q, until, starred } = lib.filters;
+  const { camera, kind, subject, q, since, until, starred } = lib.filters;
   if (camera && record.slug !== camera) return false;
   if (starred && !record.starred) return false;
   if (kind && record.kind !== kind) return false;
   if (subject && !(record.subjects || []).includes(subject)) return false;
   if (until && new Date(record.stamp) > new Date(endOfDay(until, viewZone()))) return false;
+  if (since && new Date(record.stamp).getTime() < homeMidnight(since, viewZone())) return false;
   if (q) {
     const { tags, text } = splitSearch(q);
     if (tags.some((tag) => !(record.tags || []).includes(tag))) return false;
@@ -3837,12 +3889,14 @@ function filtersFrom(params) {
   const allowed = (id, value) =>
     [...el(id).options].some((option) => option.value === value) ? value : "";
   const until = params.get("until") || "";
+  const since = params.get("since") || "";
   return {
     camera: params.get("camera") || "",
     kind: allowed("filter-kind", params.get("kind") || ""),
     subject: allowed("filter-subject", params.get("subject") || ""),
     q: params.get("q") || "",
     until: /^\d{4}-\d{2}-\d{2}$/.test(until) ? until : "",
+    since: /^\d{4}-\d{2}-\d{2}$/.test(since) ? since : "",
     starred: params.get("starred") === "1" ? "1" : "",
   };
 }
@@ -4775,8 +4829,19 @@ el("detail-timeline-people").addEventListener("change", (e) =>
 );
 el("filter-search").addEventListener("input", () => {
   clearTimeout(searchTimer);
+  // A question waits for Enter or Ask: searching for its literal words
+  // as they are typed would only flash "nothing found".
+  if (el("filter-search").value.trim().endsWith("?")) return;
   searchTimer = setTimeout(applyFilters, 250);
 });
+el("filter-search").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && el("filter-search").value.trim().endsWith("?")) {
+    e.preventDefault();
+    askLibrary();
+  }
+});
+el("filter-ask").addEventListener("click", askLibrary);
+el("filter-since").addEventListener("change", applyFilters);
 
 el("who-new").addEventListener("click", newPerson);
 el("name-cancel").addEventListener("click", () => closeDialog(el("name-dialog"), ""));

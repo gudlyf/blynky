@@ -17,7 +17,7 @@
   <script src="/static/theme.js"></script>
   <!-- The ?v= is for browsers still holding a copy cached before the server
        sent Cache-Control; since then every load revalidates anyway. -->
-  <link rel="stylesheet" href="/static/style.css?v=7">
+  <link rel="stylesheet" href="/static/style.css?v=8">
 </head>
 <body>
   <!-- Icons, drawn once and referenced by <use>. -->
@@ -333,12 +333,14 @@
         <div class="filters">
           <label class="search">
             <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
-            <input type="search" id="filter-search" placeholder="Search, or #tag"
+            <input type="search" id="filter-search" placeholder="Search, #tag, or ask a question?"
                    aria-label="Search descriptions, or #tag to filter by tag"
                    title="Words search the descriptions; #dog, #delivery or a person's #name filter by tag"
                    list="tag-suggestions" autocomplete="off" enterkeyhint="search">
             <datalist id="tag-suggestions"></datalist>
           </label>
+          <button type="button" class="btn" id="filter-ask"
+                  title="Ask in plain words, such as “the dog in the back yard last week”. The vision model turns it into these filters.">Ask</button>
           <select id="filter-camera" aria-label="Camera">
             <option value="">All cameras</option>
           </select>
@@ -354,6 +356,10 @@
             <option value="vehicle">Vehicles</option>
             <option value="package">Packages</option>
           </select>
+          <label class="date" title="Only captures on or after this day">
+            <span>From</span>
+            <input type="date" id="filter-since" aria-label="On or after">
+          </label>
           <label class="date" title="Only captures on or before this day">
             <span>Up to</span>
             <input type="date" id="filter-until" aria-label="On or before">
@@ -629,6 +635,6 @@
     </form>
   </div>
 
-  <script src="/static/app.js?v=6"></script>
+  <script src="/static/app.js?v=7"></script>
 </body>
 </html>

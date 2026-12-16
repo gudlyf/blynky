@@ -152,6 +152,9 @@ TASKS = {
     "identification": "identify",
     "daily summary": "summarize",
     "scene relearning": "scenes",
+    # A question about the archive is text in, text out: the same kind of
+    # work as a daily summary, so the same providers.
+    "search question": "summarize",
 }
 
 # How each provider has been doing since start-up, by id, for the settings
@@ -840,3 +843,120 @@ async def learn_scene(session, scene):
     return await _ask(
         session, messages, config.VISION_TIMEOUT, read, "scene relearning"
     )
+
+
+_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+SEARCH_PROMPT = (
+    "You turn a question about home security camera footage into search "
+    "filters. Today is {today} ({weekday}), time zone {zone}.\n"
+    "Cameras, as slug: name:\n{cameras}\n"
+    "Subjects: {subjects}\n"
+    "Tags in use, most used first: {tags}\n\n"
+    "Reply with only a JSON object with these keys, leaving out any that the "
+    "question does not ask for:\n"
+    '  "camera": one camera slug from the list\n'
+    '  "subject": one of the subjects\n'
+    '  "tags": a list of tags from the list (all must apply)\n'
+    '  "words": one or two words likely to appear literally in a description '
+    "of a matching clip, only if no tag covers it\n"
+    '  "since": first day, YYYY-MM-DD\n'
+    '  "until": last day, YYYY-MM-DD\n'
+    '  "starred": true, only if the question asks for starred or saved clips\n'
+    "Prefer a tag or subject to words. Use since/until for any time the "
+    'question mentions, such as "last week" or "yesterday".\n\n'
+    "Question: {question}"
+)
+
+
+def parse_search(text, context):
+    """Read the model's filters, keeping only what the library can use."""
+    text = (text or "").strip()
+    fenced = _FENCE.search(text)
+    if fenced:
+        text = fenced.group(1)
+    start, end = text.find("{"), text.rfind("}")
+    if start < 0 or end <= start:
+        return None
+    try:
+        raw = json.loads(text[start : end + 1])
+    except ValueError:
+        return None
+    if not isinstance(raw, dict):
+        return None
+    out = {
+        "camera": "",
+        "subject": "",
+        "q": "",
+        "since": "",
+        "until": "",
+        "starred": "",
+    }
+    camera = raw.get("camera")
+    if isinstance(camera, str):
+        cameras = context["cameras"]
+        lowered = camera.strip().lower()
+        out["camera"] = next(
+            (
+                slug
+                for slug, name in cameras.items()
+                if lowered in (slug.lower(), str(name).lower())
+            ),
+            "",
+        )
+    subject = raw.get("subject")
+    if isinstance(subject, str) and subject.strip().lower() in context["subjects"]:
+        out["subject"] = subject.strip().lower()
+    known = {tag.lower() for tag in context["tags"]}
+    tags = raw.get("tags") if isinstance(raw.get("tags"), list) else []
+    tags = [
+        str(tag).strip().lstrip("#").lower()
+        for tag in tags
+        if str(tag).strip().lstrip("#").lower() in known
+    ]
+    words = raw.get("words")
+    words = " ".join(words) if isinstance(words, list) else words
+    words = words.strip().lower()[:40] if isinstance(words, str) else ""
+    out["q"] = " ".join([*(f"#{tag}" for tag in dict.fromkeys(tags)), words]).strip()
+    for key in ("since", "until"):
+        value = raw.get(key)
+        if isinstance(value, str) and _DATE.match(value.strip()):
+            out[key] = value.strip()
+    if out["since"] and out["until"] and out["since"] > out["until"]:
+        out["since"], out["until"] = out["until"], out["since"]
+    if raw.get("starred") is True:
+        out["starred"] = "1"
+    return out
+
+
+async def interpret_search(session, question, context):
+    """Ask the model to turn a question into library filters, or None."""
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+
+    try:
+        where = ZoneInfo(context.get("zone")) if context.get("zone") else None
+    except (KeyError, ValueError, OSError):
+        where = None
+    now = datetime.now(where).astimezone(where)
+    cameras = "\n".join(
+        f"  {slug}: {name}" for slug, name in context["cameras"].items()
+    )
+    prompt = SEARCH_PROMPT.format(
+        today=now.date().isoformat(),
+        weekday=now.strftime("%A"),
+        zone=context.get("zone") or now.tzname() or "local",
+        cameras=cameras or "  (none)",
+        subjects=", ".join(context["subjects"]),
+        tags=", ".join(context["tags"]) or "(none)",
+        question=question,
+    )
+    messages = [{"role": "user", "content": prompt}]
+
+    def read(choice):
+        filters = parse_search(choice["message"].get("content"), context)
+        if filters is None:
+            _empty_reply(choice, "search question")
+        return filters
+
+    return await _ask(session, messages, config.VISION_TIMEOUT, read, "search question")

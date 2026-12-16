@@ -227,6 +227,12 @@ async def archive(request):
         if until is None:
             raise web.HTTPBadRequest(reason="until must be an ISO timestamp")
 
+    since = None
+    if query.get("since"):
+        since = library.parse_stamp(query["since"])
+        if since is None:
+            raise web.HTTPBadRequest(reason="since must be an ISO timestamp")
+
     page = request.app["monitor"].library.query(
         camera=query.get("camera") or None,
         kind=kind,
@@ -236,8 +242,43 @@ async def archive(request):
         limit=limit,
         until=until,
         starred=query.get("starred") == "1",
+        since=since,
     )
     return web.json_response(page)
+
+
+async def ask_library(request):
+    """Turn a question in plain words into library filters, using the model.
+
+    POST {"question": "the dog in the back yard last week", "zone": "..."}
+    returns {"status": "ok", "filters": {...}} in the shape the library's own
+    controls use, so the page shows what was understood and it can be changed.
+    """
+    monitor = request.app["monitor"]
+    body = await _json_object(request)
+    question = _text(body, "question").strip()
+    if not question:
+        return web.json_response({"status": "error", "message": "Ask something."})
+    if len(question) > 300:
+        return web.json_response({"status": "error", "message": "Ask more briefly."})
+    zone = _text(body, "zone").strip() if isinstance(body.get("zone"), str) else ""
+    stats = monitor.library.stats()
+    context = {
+        "cameras": {c["slug"]: c["camera"] or c["slug"] for c in stats["cameras"]},
+        "subjects": list(config.SUBJECTS),
+        "tags": list(stats["tags"])[:80],
+        "zone": zone or None,
+    }
+    filters = await vision.interpret_search(monitor.session, question, context)
+    if filters is None:
+        return web.json_response(
+            {
+                "status": "error",
+                "message": "The vision model could not answer. Try the search "
+                "box's words and #tags instead.",
+            }
+        )
+    return web.json_response({"status": "ok", "filters": filters})
 
 
 async def archive_event(request):
@@ -783,6 +824,7 @@ def create_app(monitor, gate=None):
     app.router.add_post("/api/snap", snap)
     app.router.add_get("/api/library", archive)
     app.router.add_get("/api/library/stats", archive_stats)
+    app.router.add_post("/api/library/ask", ask_library)
     app.router.add_get("/api/library/event/{event_id}", archive_event)
     app.router.add_post("/api/library/event/{event_id}/star", star_event)
     app.router.add_get("/api/people", known_people)
