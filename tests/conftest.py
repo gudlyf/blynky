@@ -30,11 +30,13 @@ os.environ.update(
         "AUTH_USER": "",
         "AUTH_PASSWORD": "",
         "RETAIN_DAYS": "0",
+        "SCENE_MEMORY": "",
     }
 )
 
 from blynky import config, server  # noqa: E402
 from blynky.people import People  # noqa: E402
+from blynky.scenes import Scenes  # noqa: E402
 
 
 class FakeMonitor:
@@ -43,7 +45,15 @@ class FakeMonitor:
     def __init__(self):
         """Start with nobody enrolled and nothing to stream."""
         self.people = People()
+        self.scenes = Scenes()
         self.queues = []
+        self.learned = None
+
+    async def learn_scene(self, slug):
+        """Answer a relearning with whatever the test put in `learned`."""
+        if self.learned is None:
+            return None
+        return await self.scenes.learned(slug, self.learned)
 
     def snapshot(self):
         """Return a state message with no cameras."""
@@ -66,6 +76,17 @@ class FakeMonitor:
 
     def broadcast_email(self):
         """Nothing is listening."""
+
+
+@pytest.fixture(autouse=True)
+def _forget_provider_failures():
+    """Start every test with no vision provider in its cooldown."""
+    from blynky import vision
+
+    vision._down_until.clear()
+    vision._last_request.clear()
+    yield
+    vision._down_until.clear()
 
 
 @pytest.fixture

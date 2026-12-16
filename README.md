@@ -198,6 +198,10 @@ Every setting is an environment variable, and all of them are optional. Put them
 | `IDENTIFY_MAX_IMAGES` | `12` | Reference frames sent in one identification |
 | `IDENTIFY_TIMEOUT` | `240` | Seconds before giving up on an identification |
 | `NTFY_KNOWN_PRIORITY` | `2` | Priority when everyone seen is recognised |
+| `SCENE_MEMORY` | `0` | Experimental. `1` learns what each camera usually sees, and takes notes such as "the silver SUV is Deb's", so descriptions and daily summaries skip what is always there. See the [guide](docs/guide.md#scene-memory-experimental) |
+| `SCENE_LEARN_EVERY` | `15` | Clips between updates of a camera's "usually in view" list |
+| `SCENE_OBSERVATIONS` | `40` | Recent clips each update looks back over |
+| `SCENE_MAX_ITEMS` | `8` | Most things one camera's list may hold |
 | `NTFY_SKIP_KNOWN` | `0` | `1` sends nothing when everyone seen is recognised |
 | `NTFY_DAILY` | unset | `1` pushes each night's daily summaries to ntfy. The **Send to ntfy** switch in the settings menu overrides this once used |
 | `NTFY_DAILY_PRIORITY` | `2` | ntfy priority for those summaries. Low, so they arrive without a sound |

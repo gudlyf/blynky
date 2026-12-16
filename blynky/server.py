@@ -12,8 +12,9 @@ from importlib import metadata
 from pathlib import Path
 
 from aiohttp import WSMsgType, web
+from slugify import slugify
 
-from . import auth, config, daily, email, guard, library, notify
+from . import auth, config, daily, email, guard, library, notify, settings
 
 _LOGGER = logging.getLogger(__name__)
 PACKAGE_DIR = Path(__file__).resolve().parent
@@ -334,6 +335,74 @@ async def forget_person(request):
     return web.json_response({"status": "ok", "people": monitor.people.all()})
 
 
+def _scene_slug(request):
+    """Return the camera slug a scene request is for, or answer 404.
+
+    It becomes a filename, so only something slugify() would itself produce
+    gets that far, and only with the experiment switched on.
+    """
+    if not config.SCENE_MEMORY:
+        raise web.HTTPNotFound(reason="scene memory is turned off")
+    slug = request.match_info["slug"]
+    if not slug or slugify(slug) != slug:
+        raise web.HTTPNotFound(reason="unknown camera")
+    return slug
+
+
+async def scene(request):
+    """Return one camera's scene memory, or change it.
+
+    POST {"notes": "..."} replaces the camera's notes; {"forget": "item"}
+    takes one thing off its "usually here" list and keeps it off;
+    {"restore": "item"} lets it back on; {"reset": true} forgets everything
+    learned, keeping the notes; {"learn": true} relearns now.
+    """
+    monitor = request.app["monitor"]
+    slug = _scene_slug(request)
+    scenes = monitor.scenes
+    if request.method == "GET":
+        return web.json_response(scenes.view(slug))
+
+    body = await _json_object(request)
+    if "notes" in body:
+        notes = _text(body, "notes")
+        if len(notes) > config.SCENE_NOTES_MAX:
+            raise web.HTTPBadRequest(
+                reason=f"notes may be at most {config.SCENE_NOTES_MAX} characters"
+            )
+        return web.json_response(await scenes.set_notes(slug, notes))
+    for key, action in (("forget", scenes.forget), ("restore", scenes.restore)):
+        if key in body:
+            item = _text(body, key).strip()
+            if not item:
+                raise web.HTTPBadRequest(reason=f"{key} needs an item")
+            return web.json_response(await action(slug, item))
+    if body.get("reset") is True:
+        return web.json_response(await scenes.reset(slug))
+    if body.get("learn") is True:
+        if scenes.view(slug)["learning"]:
+            return web.json_response(
+                {"status": "error", "message": "Already learning this camera."}
+            )
+        if not scenes.view(slug)["clips"]:
+            return web.json_response(
+                {
+                    "status": "error",
+                    "message": "No clips from this camera described yet.",
+                }
+            )
+        view = await monitor.learn_scene(slug)
+        if view is None:
+            return web.json_response(
+                {
+                    "status": "error",
+                    "message": "Nothing learned. The server log says why.",
+                }
+            )
+        return web.json_response(view)
+    raise web.HTTPBadRequest(reason="nothing to change")
+
+
 async def backfill(request):
     """Start describing saved clips that have none, and say how many there are."""
     monitor = request.app["monitor"]
@@ -510,6 +579,47 @@ async def email_settings(request):
     return web.json_response(email.status())
 
 
+async def settings_screen(request):
+    """Return every setting the UI manages, or save changes to them.
+
+    POST {"set": {"KEY": "value"}, "reset": ["KEY"]} saves to settings.env
+    after checking Blynky would still start with the result. "providers":
+    [...] replaces the ordered list of vision providers, and
+    "reset_providers": true forgets it. Nothing changes
+    in the running app until it restarts.
+    """
+    if request.method == "POST":
+        if not settings.editable():
+            raise web.HTTPForbidden(reason="settings are read-only (SETTINGS_UI=0)")
+        body = await _json_object(request)
+        changes = body.get("set") or {}
+        reset = body.get("reset") or []
+        if not isinstance(changes, dict) or not isinstance(reset, list):
+            raise web.HTTPBadRequest(reason="set must be an object, reset a list")
+        if not all(isinstance(key, str) for key in reset):
+            raise web.HTTPBadRequest(reason="reset must list setting names")
+        provider_list = body.get("providers")
+        reset_providers = body.get("reset_providers") is True
+        try:
+            view = await settings.update(changes, reset, provider_list, reset_providers)
+        except ValueError as error:
+            return web.json_response({"status": "error", "message": str(error)})
+        return web.json_response({"status": "ok", **view})
+    return web.json_response(settings.view())
+
+
+async def restart(request):
+    """Restart Blynky, so saved settings take effect.
+
+    The answer goes out first; run.py does the restart once the server has
+    shut down cleanly.
+    """
+    if not settings.editable():
+        raise web.HTTPForbidden(reason="settings are read-only (SETTINGS_UI=0)")
+    asyncio.get_running_loop().call_later(0.5, request.app["restart"].set)
+    return web.json_response({"status": "ok"})
+
+
 async def websocket(request):
     """Stream state and events to one browser."""
     ws = web.WebSocketResponse(heartbeat=30)
@@ -570,6 +680,8 @@ def create_app(monitor, gate=None):
     app = web.Application(middlewares=[guard.Guard().middleware, gate.middleware])
     app["monitor"] = monitor
     app["auth"] = gate
+    # Set to ask run.py to shut down and start again.
+    app["restart"] = asyncio.Event()
     gate.setup(app)
     app.on_response_prepare.append(revalidate_ui)
     app.on_response_prepare.append(guard.security_headers)
@@ -586,6 +698,8 @@ def create_app(monitor, gate=None):
     app.router.add_get("/api/people", known_people)
     app.router.add_post("/api/people", enroll)
     app.router.add_delete("/api/people/{slug}", forget_person)
+    app.router.add_get("/api/scenes/{slug}", scene)
+    app.router.add_post("/api/scenes/{slug}", scene)
     app.router.add_get("/api/backfill", backfill)
     app.router.add_post("/api/backfill", backfill)
     app.router.add_get("/api/sync", sync)
@@ -601,6 +715,9 @@ def create_app(monitor, gate=None):
     app.router.add_post("/api/ntfy", ntfy)
     app.router.add_get("/api/email", email_settings)
     app.router.add_post("/api/email", email_settings)
+    app.router.add_get("/api/settings", settings_screen)
+    app.router.add_post("/api/settings", settings_screen)
+    app.router.add_post("/api/restart", restart)
     app.router.add_get("/ws", websocket)
     # Only the folders that hold pictures and clips. DATA_DIR itself also holds
     # the settings files and, under Docker, the Blink credentials, none of

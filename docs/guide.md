@@ -12,6 +12,7 @@ behaves, where things are kept, and why it works the way it does.
 - [Using Gemini as an alternative model](#using-gemini-as-an-alternative-model)
 - [Notifications](#notifications)
 - [Known people](#known-people)
+- [Scene memory (experimental)](#scene-memory-experimental)
 - [Where Blink keeps a clip, and the Sync now button](#where-blink-keeps-a-clip-and-the-sync-now-button)
 - [Renaming a camera](#renaming-a-camera)
 - [Retention](#retention)
@@ -784,6 +785,61 @@ earlier captures were marked as.
 
 References live in `DATA_DIR/people/<slug>/`, a manifest beside the frames,
 the same self-describing shape as the rest of the archive.
+
+## Scene memory (experimental)
+
+Off unless `SCENE_MEMORY=1`. A camera on a driveway sees the same two parked
+cars in nearly every clip, and a description that opens with them every time
+buries whatever actually moved. Scene memory teaches each camera what its
+view normally holds, so its descriptions can be about what changed.
+
+It learns two ways:
+
+- **On its own.** Every clip's reply also lists the things that stayed still
+  in it. Every `SCENE_LEARN_EVERY` clips (15 by default), the last
+  `SCENE_OBSERVATIONS` of those lists go back to the model, text only, and it
+  writes a short "usually in view" list: only things in about half the clips
+  or more. A car you sold drops off by itself after a while.
+- **From you.** **Scene**, beside **New picture** on a camera, and
+  **Notes for this camera…** in the library viewer open that camera's notes.
+  Write what the model cannot know: "The silver SUV is Deb's. The gray sedan
+  on the left is mine. The flag by the door moves in the wind." Notes are
+  used from the next clip on, and the learned list uses your names too.
+
+Both go out with each clip from that camera. The model is told to leave
+anything usually in view out of the summary unless it arrives, leaves,
+moves or is being used, and to call it by your name when it does — "Deb's
+SUV pulls out of the driveway" rather than "a silver SUV is parked; a gray
+sedan is parked; a person walks to the SUV".
+
+A few things it deliberately does not change:
+
+- **Subjects and tags.** A parked car is still a `vehicle`, so filters,
+  `NTFY_SUBJECTS` and the archive mean what they did. Only the wording moves.
+- **People.** Notes may name vehicles, objects and places, and the model is
+  told never to use them to name a person it sees. That is what
+  [Known people](#known-people) is for.
+- **What is already described.** Old captures keep their text. A backfill
+  run with this on uses the camera's current scene.
+
+[Daily summaries](#daily-summaries) use it too. Each one is sent the notes
+and "usually in view" list of every camera it covers, one line per camera
+for a location or all cameras together. The model is told that those things
+are not activity, so a day of "a silver SUV is parked in the driveway"
+descriptions, many written before the list existed, does not turn into a
+summary about the SUV. It is also told to use your names: "Deb left mid-morning"
+is still off limits, but "Deb's SUV left mid-morning" is fine.
+
+In the dialog, *Remove* takes something off the learned list and keeps it
+off — the next update is told not to bring it back — and *Allow* undoes
+that. *Learn now* rebuilds the list without waiting; *Start over* forgets
+everything learned but keeps your notes. Each update is one text-only model
+call per camera, and each clip's prompt grows by a few lines.
+
+It is experimental because the wording is the model's: a small local model
+may follow "leave this out" less reliably than a large hosted one. Each
+camera's scene is one file, `DATA_DIR/scenes/<slug>.json`; delete it to
+forget that camera entirely.
 
 ## Where Blink keeps a clip, and the Sync now button
 

@@ -27,6 +27,7 @@ from . import (
     notify,
     people,
     retention,
+    scenes,
     vision,
 )
 
@@ -127,6 +128,8 @@ class Monitor:
         self.people = people.People()
         # Every name each camera has had, so a rename is not a new camera.
         self.names = cameras.Names()
+        # What each camera normally sees, with SCENE_MEMORY on.
+        self.scenes = scenes.Scenes()
         # starting -> needs-credentials -> awaiting-2fa -> watching
         self.status = "starting"
         # Explains a fallback to the sign-in form, when there is one to give.
@@ -155,7 +158,7 @@ class Monitor:
         self._sync_state = {"running": False, "found": 0, "saved": 0, "at": None}
         # A short account of each camera's day, and the runs that write them:
         # the backfill someone started, and yesterday's, written unasked.
-        self.daily = daily.Daily(locate=self._camera_locations)
+        self.daily = daily.Daily(locate=self._camera_locations, scene=self._daily_scene)
         self._daily_task = None
         self._daily_run = {"done": 0, "total": 0}
         self._daily_auto = None
@@ -211,6 +214,7 @@ class Monitor:
             "daily": self.daily_status(),
             # Where days start and end: the browser splits them here too.
             "time_zone": config.TIME_ZONE,
+            "scene_memory": config.SCENE_MEMORY,
         }
 
     def broadcast_ntfy(self):
@@ -239,6 +243,8 @@ class Monitor:
         await self.library.load()
         await self.people.load()
         await self.names.load()
+        if config.SCENE_MEMORY:
+            await self.scenes.load()
         await notify.load()
         await email.load()
         await self.daily.load()
@@ -1533,9 +1539,11 @@ class Monitor:
     async def _describe(self, event, text_path, images, backfill=False):
         """Caption one event and push the result to the UI."""
         event["describe_attempts"] = (event.get("describe_attempts") or 0) + 1
+        slug = event.get("slug")
+        scene = self.scenes.context(slug) if config.SCENE_MEMORY and slug else ""
         async with self._describe_lock:
             try:
-                reply = await vision.describe(self.session, images)
+                reply = await vision.describe(self.session, images, scene=scene)
             except asyncio.CancelledError:
                 raise
             except Exception as error:  # noqa: BLE001 - the media is already saved
@@ -1588,6 +1596,59 @@ class Monitor:
                 image=images[-1] if images else None,
                 system=(self.cameras.get(event["camera"]) or {}).get("sync"),
             )
+
+        # Last, so a relearning this tips over cannot hold the model while the
+        # identification and the notification above wait for it.
+        if config.SCENE_MEMORY and slug and reply and reply["background"] is not None:
+            await self._observe_scene(slug, event["camera"], reply["background"])
+
+    # -- scene memory -----------------------------------------------------
+
+    def _daily_scene(self, cameras):
+        """Say what scene memory knows about these cameras, for a daily summary."""
+        return self.scenes.digest_context(cameras) if config.SCENE_MEMORY else ""
+
+    async def _observe_scene(self, slug, camera, background):
+        """Note what stayed still in one clip, and relearn when it is time."""
+        if await self.scenes.observe(slug, camera, background):
+            # Off this clip's path, so the next clip is not held up behind it.
+            task = asyncio.create_task(self.learn_scene(slug))
+            self._describing.add(task)
+            task.add_done_callback(self._describing.discard)
+
+    async def learn_scene(self, slug):
+        """Rebuild one camera's "usually here" list. Returns its scene, or None.
+
+        None means nothing changed: a relearning was already running, there
+        was nothing to learn from, or the model gave no usable answer.
+        """
+        if not self.scenes.begin_learning(slug):
+            return None
+        try:
+            given = self.scenes.learning_input(slug)
+            if not given["observations"]:
+                return None
+            async with self._describe_lock:
+                usual = await vision.learn_scene(self.session, given)
+            if usual is None:
+                # Wait another round rather than retry on every clip while the
+                # model is down.
+                await self.scenes.postpone(slug)
+                return None
+            view = await self.scenes.learned(slug, usual)
+            _LOGGER.info(
+                "%s: usually in view: %s",
+                given["camera"] or slug,
+                "; ".join(view["usual"]) or "nothing",
+            )
+            return view
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:  # noqa: BLE001 - descriptions go on regardless
+            _LOGGER.exception("learning the scene for %s failed: %s", slug, error)
+            return None
+        finally:
+            self.scenes.end_learning(slug)
 
     async def set_starred(self, record, starred):
         """Star or unstar one capture, save it, and tell every browser."""

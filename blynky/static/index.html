@@ -17,7 +17,7 @@
   <script src="/static/theme.js"></script>
   <!-- The ?v= is for browsers still holding a copy cached before the server
        sent Cache-Control; since then every load revalidates anyway. -->
-  <link rel="stylesheet" href="/static/style.css?v=3">
+  <link rel="stylesheet" href="/static/style.css?v=6">
 </head>
 <body>
   <!-- Icons, drawn once and referenced by <use>. -->
@@ -194,6 +194,9 @@
     <button type="button" class="menu-item" id="open-people">
       <svg class="icon" aria-hidden="true"><use href="#i-people"/></svg>Known people…
     </button>
+    <button type="button" class="menu-item" id="open-server-settings">
+      <svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg>Server settings…
+    </button>
     <button type="button" class="menu-item" id="go-fullscreen" hidden>
       <svg class="icon" aria-hidden="true"><use href="#i-expand"/></svg>Full screen
     </button>
@@ -269,6 +272,8 @@
                       title="Switch between the still and the clip (P)">Play clip</button>
               <button type="button" id="detail-snap" class="btn" hidden
                       title="Wake this camera and take a new picture (R)">New picture</button>
+              <button type="button" id="detail-scene" class="btn" hidden
+                      title="What this camera usually sees, and notes about it">Scene</button>
               <a id="detail-download" class="icon-btn" download hidden
                  aria-label="Download" title="Download">
                 <svg class="icon" aria-hidden="true"><use href="#i-download"/></svg>
@@ -407,6 +412,10 @@
     </div>
     <p class="viewer-summary" id="viewer-summary"></p>
     <p class="viewer-tags" id="viewer-tags" hidden></p>
+    <p class="viewer-scene" id="viewer-scene-row" hidden>
+      <button type="button" class="who-add" id="viewer-scene"
+              title="Tell this camera what it is looking at">Notes for this camera…</button>
+    </p>
 
     <!-- Tag whoever is in this capture, so the model can recognise them
          later. Every reference comes out of real footage at the angle and
@@ -454,6 +463,44 @@
     </div>
   </dialog>
 
+  <!-- Scene memory (experimental): notes about one camera, and what it has
+       learned is usually in view, so descriptions can leave it out. -->
+  <dialog class="sheet wide" id="scene-dialog" aria-labelledby="scene-title">
+    <div class="sheet-body">
+      <div class="sheet-head">
+        <h2 id="scene-title">Scene</h2>
+        <button type="button" class="icon-btn" data-close aria-label="Close">
+          <svg class="icon" aria-hidden="true"><use href="#i-close"/></svg>
+        </button>
+      </div>
+      <p class="hint">Experimental. Descriptions from this camera leave out
+        what is usually in view, unless it arrives, leaves or moves, and use
+        your names for things. Notes name vehicles and objects, never
+        people.</p>
+      <label for="scene-notes">Notes about this camera</label>
+      <textarea id="scene-notes" rows="4" maxlength="1000"
+                placeholder="The silver SUV is Deb's. The gray sedan on the left is mine. The flag by the door moves in the wind."></textarea>
+      <div class="sheet-actions">
+        <span class="scene-note" id="scene-saved"></span>
+        <button type="button" class="btn primary" id="scene-save">Save notes</button>
+      </div>
+
+      <h3 class="scene-heading">Usually in view</h3>
+      <p class="scene-note" id="scene-status"></p>
+      <ul class="scene-items" id="scene-usual"></ul>
+      <div id="scene-ignored-box" hidden>
+        <h3 class="scene-heading">Kept off the list</h3>
+        <ul class="scene-items" id="scene-ignored"></ul>
+      </div>
+      <div class="sheet-actions">
+        <button type="button" class="btn danger" id="scene-reset"
+                title="Forget everything learned about this camera. Notes are kept.">Start over</button>
+        <button type="button" class="btn" id="scene-learn"
+                title="Rebuild the list from recent clips now">Learn now</button>
+      </div>
+    </div>
+  </dialog>
+
   <!-- Asked before every backfill of daily summaries: it can be a lot of calls. -->
   <dialog class="sheet" id="daily-dialog" aria-labelledby="daily-title">
     <form method="dialog" class="sheet-body">
@@ -468,6 +515,32 @@
       <div class="sheet-actions">
         <button type="submit" class="btn ghost" value="cancel" autofocus>Cancel</button>
         <button type="submit" class="btn primary" value="ok" id="daily-confirm">Summarize</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- What the environment and .env used to be edited for: saved to
+       settings.env in the data folder, applied on restart. -->
+  <dialog class="sheet wide" id="server-settings" aria-labelledby="server-settings-title">
+    <form class="sheet-body" id="server-settings-form" novalidate>
+      <div class="sheet-head">
+        <h2 id="server-settings-title">Server settings</h2>
+        <button type="button" class="icon-btn" data-close aria-label="Close">
+          <svg class="icon" aria-hidden="true"><use href="#i-close"/></svg>
+        </button>
+      </div>
+      <p class="hint">Saved here, a setting wins over the environment and
+        .env. Changes take effect when Blynky restarts. Reset a setting to go
+        back to what the environment says, or to the default.</p>
+      <p class="warning" id="ss-readonly" hidden>Read-only: SETTINGS_UI=0 is
+        set on the server.</p>
+      <div id="ss-groups"></div>
+      <div class="ss-footer">
+        <p class="ss-status" id="ss-status" aria-live="polite"></p>
+        <div class="sheet-actions">
+          <button type="button" class="btn" id="ss-restart" hidden>Restart now</button>
+          <button type="submit" class="btn primary" id="ss-save" disabled>Save</button>
+        </div>
       </div>
     </form>
   </dialog>
@@ -533,6 +606,6 @@
     </form>
   </div>
 
-  <script src="/static/app.js?v=2"></script>
+  <script src="/static/app.js?v=5"></script>
 </body>
 </html>
