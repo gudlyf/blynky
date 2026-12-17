@@ -17,7 +17,7 @@
   <script src="/static/theme.js"></script>
   <!-- The ?v= is for browsers still holding a copy cached before the server
        sent Cache-Control; since then every load revalidates anyway. -->
-  <link rel="stylesheet" href="/static/style.css?v=6">
+  <link rel="stylesheet" href="/static/style.css?v=9">
 </head>
 <body>
   <!-- Icons, drawn once and referenced by <use>. -->
@@ -142,6 +142,9 @@
         </select>
       </label>
       <p class="menu-note" id="ntfy-note" aria-live="polite"></p>
+      <button type="button" class="menu-item" id="open-rules">
+        <svg class="icon" aria-hidden="true"><use href="#i-bell"/></svg>Notification rules…
+      </button>
     </div>
     <div id="email-group" class="menu-group" hidden>
       <label class="menu-label" for="email-to" title="List of email addresses, separated by comma">Email</label>
@@ -330,12 +333,14 @@
         <div class="filters">
           <label class="search">
             <svg class="icon" aria-hidden="true"><use href="#i-search"/></svg>
-            <input type="search" id="filter-search" placeholder="Search, or #tag"
+            <input type="search" id="filter-search" placeholder="Search, #tag, or ask a question?"
                    aria-label="Search descriptions, or #tag to filter by tag"
                    title="Words search the descriptions; #dog, #delivery or a person's #name filter by tag"
                    list="tag-suggestions" autocomplete="off" enterkeyhint="search">
             <datalist id="tag-suggestions"></datalist>
           </label>
+          <button type="button" class="btn" id="filter-ask"
+                  title="Ask in plain words, such as “the dog in the back yard last week”. The vision model turns it into these filters.">Ask</button>
           <select id="filter-camera" aria-label="Camera">
             <option value="">All cameras</option>
           </select>
@@ -351,6 +356,10 @@
             <option value="vehicle">Vehicles</option>
             <option value="package">Packages</option>
           </select>
+          <label class="date" title="Only captures on or after this day">
+            <span>From</span>
+            <input type="date" id="filter-since" aria-label="On or after">
+          </label>
           <label class="date" title="Only captures on or before this day">
             <span>Up to</span>
             <input type="date" id="filter-until" aria-label="On or before">
@@ -422,6 +431,7 @@
          resolution these cameras actually produce. -->
     <div class="viewer-who" id="viewer-who">
       <span class="who-guess" id="who-guess" hidden></span>
+      <span class="who-suggest" id="who-suggest" hidden></span>
       <div class="who-tag">
         <span class="who-label" id="who-label">Who is this?</span>
         <span class="who-people" id="who-people"></span>
@@ -444,6 +454,25 @@
         <button type="submit" class="btn primary" value="ok">Add person</button>
       </div>
     </form>
+  </dialog>
+
+  <!-- Per-camera notification rules: snooze, quiet hours, what is worth a push. -->
+  <dialog class="sheet wide" id="rules-dialog" aria-labelledby="rules-title">
+    <div class="sheet-body">
+      <div class="sheet-head">
+        <h2 id="rules-title">Notification rules</h2>
+        <button type="button" class="icon-btn" data-close aria-label="Close">
+          <svg class="icon" aria-hidden="true"><use href="#i-close"/></svg>
+        </button>
+      </div>
+      <p class="hint">Each camera can be snoozed, kept quiet at set hours
+        (in its location's time), or limited to people or to people nobody
+        recognised. Changes apply straight away, for everyone. Activity at a
+        location is also grouped: one push when it starts, and more only for
+        something new.</p>
+      <p class="rules-status" id="rules-status" aria-live="polite"></p>
+      <div class="rules-list" id="rules-list"></div>
+    </div>
   </dialog>
 
   <!-- Who is enrolled, and the frames they are recognised by. -->
@@ -534,6 +563,21 @@
         back to what the environment says, or to the default.</p>
       <p class="warning" id="ss-readonly" hidden>Read-only: SETTINGS_UI=0 is
         set on the server.</p>
+      <div class="ss-tools">
+        <button type="button" class="btn ghost" id="ss-history-toggle" aria-expanded="false"
+                aria-controls="ss-history">History</button>
+        <a class="btn ghost" id="ss-export" href="/api/settings/export" download
+           title="Download the saved settings. Secrets are left out.">Export</a>
+        <button type="button" class="btn ghost" id="ss-import"
+                title="Replace the saved settings with an exported file's. Secrets it leaves out are kept.">Import…</button>
+        <input type="file" id="ss-import-file" accept=".env,.txt,text/plain" hidden>
+      </div>
+      <section class="ss-history" id="ss-history" hidden>
+        <h3>Earlier versions</h3>
+        <p class="ss-help">Each save keeps the version before it. Restoring
+          one keeps the current version too, so it can be undone.</p>
+        <ol class="ss-history-list" id="ss-history-list"></ol>
+      </section>
       <div id="ss-groups"></div>
       <div class="ss-footer">
         <p class="ss-status" id="ss-status" aria-live="polite"></p>
@@ -606,6 +650,6 @@
     </form>
   </div>
 
-  <script src="/static/app.js?v=5"></script>
+  <script src="/static/app.js?v=8"></script>
 </body>
 </html>

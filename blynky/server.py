@@ -14,7 +14,19 @@ from pathlib import Path
 from aiohttp import WSMsgType, web
 from slugify import slugify
 
-from . import auth, config, daily, email, guard, library, notify, settings
+from . import (
+    auth,
+    config,
+    daily,
+    email,
+    guard,
+    library,
+    metrics,
+    notify,
+    rules,
+    settings,
+    vision,
+)
 
 _LOGGER = logging.getLogger(__name__)
 PACKAGE_DIR = Path(__file__).resolve().parent
@@ -215,6 +227,12 @@ async def archive(request):
         if until is None:
             raise web.HTTPBadRequest(reason="until must be an ISO timestamp")
 
+    since = None
+    if query.get("since"):
+        since = library.parse_stamp(query["since"])
+        if since is None:
+            raise web.HTTPBadRequest(reason="since must be an ISO timestamp")
+
     page = request.app["monitor"].library.query(
         camera=query.get("camera") or None,
         kind=kind,
@@ -224,8 +242,43 @@ async def archive(request):
         limit=limit,
         until=until,
         starred=query.get("starred") == "1",
+        since=since,
     )
     return web.json_response(page)
+
+
+async def ask_library(request):
+    """Turn a question in plain words into library filters, using the model.
+
+    POST {"question": "the dog in the back yard last week", "zone": "..."}
+    returns {"status": "ok", "filters": {...}} in the shape the library's own
+    controls use, so the page shows what was understood and it can be changed.
+    """
+    monitor = request.app["monitor"]
+    body = await _json_object(request)
+    question = _text(body, "question").strip()
+    if not question:
+        return web.json_response({"status": "error", "message": "Ask something."})
+    if len(question) > 300:
+        return web.json_response({"status": "error", "message": "Ask more briefly."})
+    zone = _text(body, "zone").strip() if isinstance(body.get("zone"), str) else ""
+    stats = monitor.library.stats()
+    context = {
+        "cameras": {c["slug"]: c["camera"] or c["slug"] for c in stats["cameras"]},
+        "subjects": list(config.SUBJECTS),
+        "tags": list(stats["tags"])[:80],
+        "zone": zone or None,
+    }
+    filters = await vision.interpret_search(monitor.session, question, context)
+    if filters is None:
+        return web.json_response(
+            {
+                "status": "error",
+                "message": "The vision model could not answer. Try the search "
+                "box's words and #tags instead.",
+            }
+        )
+    return web.json_response({"status": "ok", "filters": filters})
 
 
 async def archive_event(request):
@@ -318,6 +371,32 @@ async def enroll(request):
             "people": monitor.people.all(),
         }
     )
+
+
+async def reject_person(request):
+    """Record that one capture does not show a person the model suggested."""
+    monitor = request.app["monitor"]
+    record = monitor.library.find(request.match_info["event_id"])
+    if record is None:
+        raise web.HTTPNotFound(reason="unknown capture")
+    body = await _json_object(request)
+    name = _text(body, "reject").strip()
+    if not name:
+        raise web.HTTPBadRequest(reason="say who it is not")
+    return web.json_response(await monitor.reject_person(record, name))
+
+
+async def update_person(request):
+    """Change one person's settings: for now, how sure a match must be."""
+    monitor = request.app["monitor"]
+    body = await _json_object(request)
+    try:
+        await monitor.people.set_min_confidence(
+            request.match_info["slug"], _text(body, "min_confidence")
+        )
+    except ValueError as error:
+        return web.json_response({"status": "error", "message": str(error)})
+    return web.json_response({"status": "ok", "people": monitor.people.all()})
 
 
 async def forget_person(request):
@@ -560,6 +639,31 @@ async def ntfy(request):
     return web.json_response(notify.status())
 
 
+async def notify_rules(request):
+    """Return each camera's notification rules, or change some of them.
+
+    POST {"cameras": [slug, ...], "snooze_hours": 4, "quiet": "22:00-06:00",
+    "only": "unknown"}; any of the last three may be left out.
+    """
+    monitor = request.app["monitor"]
+    if request.method == "POST":
+        body = await _json_object(request)
+        changes = {
+            key: body[key] for key in ("snooze_hours", "quiet", "only") if key in body
+        }
+        try:
+            await rules.update(body.get("cameras"), changes)
+        except ValueError as error:
+            return web.json_response({"status": "error", "message": str(error)})
+    return web.json_response(
+        {
+            "status": "ok",
+            "configured": bool(config.NTFY_URL),
+            "cameras": rules.view(monitor.rule_cameras()),
+        }
+    )
+
+
 async def email_settings(request):
     """Get or set the shared recipient address(es).
 
@@ -606,6 +710,75 @@ async def settings_screen(request):
             return web.json_response({"status": "error", "message": str(error)})
         return web.json_response({"status": "ok", **view})
     return web.json_response(settings.view())
+
+
+def _settings_editable():
+    if not settings.editable():
+        raise web.HTTPForbidden(reason="settings are read-only (SETTINGS_UI=0)")
+
+
+async def settings_history(request):
+    """List earlier versions of the settings file."""
+    return web.json_response({"versions": settings.history()})
+
+
+async def settings_restore(request):
+    """Put an earlier version of the settings file back."""
+    _settings_editable()
+    body = await _json_object(request)
+    try:
+        view = await settings.restore(body.get("id"))
+    except ValueError as error:
+        return web.json_response({"status": "error", "message": str(error)})
+    return web.json_response({"status": "ok", **view})
+
+
+async def settings_export(request):
+    """Download the saved settings, without secrets."""
+    return web.Response(
+        text=settings.export_text(),
+        content_type="text/plain",
+        charset="utf-8",
+        headers={"Content-Disposition": 'attachment; filename="blynky-settings.env"'},
+    )
+
+
+async def settings_import(request):
+    """Replace the saved settings with an exported file's: {"text": "..."}."""
+    _settings_editable()
+    body = await _json_object(request)
+    try:
+        view, skipped = await settings.import_text(body.get("text"))
+    except ValueError as error:
+        return web.json_response({"status": "error", "message": str(error)})
+    return web.json_response({"status": "ok", "skipped": skipped, **view})
+
+
+async def provider_status(request):
+    """Say how each vision provider has been doing since start-up."""
+    return web.json_response({"providers": vision.status()})
+
+
+async def provider_test(request):
+    """Send one provider one small request, with the newest camera still."""
+    body = await _json_object(request)
+    try:
+        entry = settings.test_entry(body)
+    except ValueError as error:
+        return web.json_response({"ok": False, "error": str(error)})
+    monitor = request.app["monitor"]
+    image = None
+    recent = monitor.library.recent(1)
+    if recent:
+        image = await monitor.reference_frame(recent[0])
+    result = await vision.test(monitor.session, entry, image)
+    return web.json_response(result)
+
+
+async def prometheus(request):
+    """Serve the Prometheus metrics."""
+    text = metrics.render(request.app["monitor"])
+    return web.Response(text=text, content_type="text/plain", charset="utf-8")
 
 
 async def restart(request):
@@ -693,11 +866,14 @@ def create_app(monitor, gate=None):
     app.router.add_post("/api/snap", snap)
     app.router.add_get("/api/library", archive)
     app.router.add_get("/api/library/stats", archive_stats)
+    app.router.add_post("/api/library/ask", ask_library)
     app.router.add_get("/api/library/event/{event_id}", archive_event)
     app.router.add_post("/api/library/event/{event_id}/star", star_event)
     app.router.add_get("/api/people", known_people)
     app.router.add_post("/api/people", enroll)
     app.router.add_delete("/api/people/{slug}", forget_person)
+    app.router.add_post("/api/people/{slug}", update_person)
+    app.router.add_post("/api/library/event/{event_id}/who", reject_person)
     app.router.add_get("/api/scenes/{slug}", scene)
     app.router.add_post("/api/scenes/{slug}", scene)
     app.router.add_get("/api/backfill", backfill)
@@ -713,11 +889,20 @@ def create_app(monitor, gate=None):
     app.router.add_post("/api/daily/{slug}/{day}", summarize_day)
     app.router.add_get("/api/ntfy", ntfy)
     app.router.add_post("/api/ntfy", ntfy)
+    app.router.add_get("/api/notify/rules", notify_rules)
+    app.router.add_post("/api/notify/rules", notify_rules)
     app.router.add_get("/api/email", email_settings)
     app.router.add_post("/api/email", email_settings)
     app.router.add_get("/api/settings", settings_screen)
     app.router.add_post("/api/settings", settings_screen)
     app.router.add_post("/api/restart", restart)
+    app.router.add_get("/api/settings/history", settings_history)
+    app.router.add_post("/api/settings/restore", settings_restore)
+    app.router.add_get("/api/settings/export", settings_export)
+    app.router.add_post("/api/settings/import", settings_import)
+    app.router.add_get("/api/providers/status", provider_status)
+    app.router.add_get("/metrics", prometheus)
+    app.router.add_post("/api/providers/test", provider_test)
     app.router.add_get("/ws", websocket)
     # Only the folders that hold pictures and clips. DATA_DIR itself also holds
     # the settings files and, under Docker, the Blink credentials, none of

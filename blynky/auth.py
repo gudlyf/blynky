@@ -305,6 +305,9 @@ class Auth:
         if not self.enabled:
             return await handler(request)
 
+        if request.path == "/metrics" and self._metrics_token(request):
+            return await handler(request)
+
         expiry = self.verify(request.cookies.get(COOKIE))
         if expiry is None:
             if self._public(request.path):
@@ -332,6 +335,19 @@ class Auth:
         ):
             self.set_cookie(request, response)
         return response
+
+    @staticmethod
+    def _metrics_token(request):
+        """Say whether a scrape carries METRICS_TOKEN, which stands in for a login.
+
+        A scraper cannot sign in, and handing it the account password to send
+        on every scrape would put that password in its config.
+        """
+        token = config.METRICS_TOKEN
+        if not token:
+            return False
+        sent = request.headers.get("Authorization", "")
+        return hmac.compare_digest(sent.encode(), f"Bearer {token}".encode())
 
     @staticmethod
     def _wants_page(request):

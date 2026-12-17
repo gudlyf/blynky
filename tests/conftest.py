@@ -35,8 +35,17 @@ os.environ.update(
 )
 
 from blynky import config, server  # noqa: E402
+from blynky.library import Library  # noqa: E402
 from blynky.people import People  # noqa: E402
 from blynky.scenes import Scenes  # noqa: E402
+
+
+class _FakeLibrary(Library):
+    """An empty archive that still offers one capture as the "newest still"."""
+
+    def recent(self, limit, kind="motion"):
+        """Return a single fake record."""
+        return [{"id": "x"}][:limit]
 
 
 class FakeMonitor:
@@ -48,6 +57,22 @@ class FakeMonitor:
         self.scenes = Scenes()
         self.queues = []
         self.learned = None
+        self.session = None
+        self.library = _FakeLibrary()
+        self.cameras = {}
+        self.last_poll = None
+
+    def rule_cameras(self):
+        """No cameras."""
+        return []
+
+    def backfill_status(self):
+        """Nothing is waiting for a description."""
+        return {"pending": 0, "running": False}
+
+    async def reference_frame(self, record):
+        """Return a stand-in still for any record."""
+        return b"still"
 
     async def learn_scene(self, slug):
         """Answer a relearning with whatever the test put in `learned`."""
@@ -85,6 +110,8 @@ def _forget_provider_failures():
 
     vision._down_until.clear()
     vision._last_request.clear()
+    vision._stats.clear()
+    vision._outage = vision._recovered = False
     yield
     vision._down_until.clear()
 

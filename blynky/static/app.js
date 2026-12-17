@@ -60,7 +60,7 @@ const days = { slug: null, list: [], more: false, loading: false, busy: new Set(
 
 // The library view is a separate, paged read of everything on disk. It keeps
 // its own list because the live feed above is only ever the recent tail.
-const NO_FILTERS = { camera: "", kind: "", subject: "", q: "", until: "", starred: "" };
+const NO_FILTERS = { camera: "", kind: "", subject: "", q: "", since: "", until: "", starred: "" };
 
 const lib = {
   open: false,
@@ -1147,6 +1147,9 @@ async function loadLibraryPage() {
   if (lib.filters.subject) params.set("subject", lib.filters.subject);
   if (lib.filters.q) params.set("q", lib.filters.q);
   if (lib.filters.until) params.set("until", endOfDay(lib.filters.until, viewZone()));
+  if (lib.filters.since) {
+    params.set("since", new Date(homeMidnight(lib.filters.since, viewZone())).toISOString());
+  }
   if (lib.filters.starred) params.set("starred", "1");
   if (lib.next) params.set("cursor", lib.next);
   params.set("limit", String(state.pageSize));
@@ -1327,6 +1330,7 @@ function setFilterControls() {
   el("filter-subject").value = lib.filters.subject;
   el("filter-search").value = lib.filters.q;
   el("filter-until").value = lib.filters.until;
+  el("filter-since").value = lib.filters.since;
   el("filter-starred").setAttribute("aria-pressed", String(Boolean(lib.filters.starred)));
   el("filter-clear").hidden = !hasFilters();
 }
@@ -1342,6 +1346,9 @@ function setUntilBounds() {
   const { oldest, newest } = lib.span || {};
   until.min = oldest ? localDate(oldest, viewZone()) : "";
   until.max = newest ? localDate(newest, viewZone()) : "";
+  const since = el("filter-since");
+  since.min = until.min;
+  since.max = until.max;
 }
 
 function applyFilters() {
@@ -1351,6 +1358,7 @@ function applyFilters() {
   lib.filters.subject = el("filter-subject").value;
   lib.filters.q = el("filter-search").value.trim();
   lib.filters.until = el("filter-until").value;
+  lib.filters.since = el("filter-since").value;
   el("filter-starred").setAttribute("aria-pressed", String(Boolean(lib.filters.starred)));
   el("filter-clear").hidden = !hasFilters();
   syncHistory("replace");
@@ -1429,6 +1437,49 @@ function applyStar(record) {
   if (tile) setStar(tile, record.starred);
   if (lib.viewing === at) setStar(el("viewer-star"), record.starred);
   if (lib.open) loadStats();
+}
+
+// A question in plain words, turned into the filters above by the vision
+// model. The filters are then just filters: shown, and changeable.
+async function askLibrary() {
+  const input = el("filter-search");
+  const question = input.value.trim().replace(/\?+$/, "").trim();
+  if (!question) {
+    input.focus();
+    return;
+  }
+  const button = el("filter-ask");
+  button.disabled = true;
+  button.textContent = "Asking…";
+  let body;
+  try {
+    body = await post("/api/library/ask", {
+      question,
+      zone: homeZone || Intl.DateTimeFormat().resolvedOptions().timeZone || "",
+    });
+  } catch (err) {
+    body = { status: "error", message: "The server is unreachable." };
+  }
+  button.disabled = false;
+  button.textContent = "Ask";
+  if (body.status !== "ok") {
+    showMessage("Could not answer that", body.message || "The server said no.");
+    return;
+  }
+  const f = body.filters || {};
+  lib.filters = {
+    ...NO_FILTERS,
+    camera: f.camera || "",
+    subject: f.subject || "",
+    q: f.q || "",
+    since: f.since || "",
+    until: f.until || "",
+    starred: f.starred || "",
+  };
+  setFilterControls();
+  syncHistory("replace");
+  setUntilBounds();
+  reloadLibrary();
 }
 
 function clearFilters() {
@@ -1583,6 +1634,34 @@ function renderWho(record) {
         }`;
   }
 
+  // A guess below the bar: not shown as anyone, but worth one click to
+  // settle. Yes keeps the frame as an example; no stops it being guessed.
+  const suggest = el("who-suggest");
+  const suggested = (record.who_suggested || []).filter((n) => !named.includes(n));
+  suggest.hidden = suggested.length === 0;
+  suggest.replaceChildren();
+  for (const name of suggested) {
+    const text = document.createElement("span");
+    text.textContent = `Might be ${name}${
+      record.who_suggested_confidence ? ` (${record.who_suggested_confidence} confidence)` : ""
+    }?`;
+    const yes = document.createElement("button");
+    yes.type = "button";
+    yes.className = "who-pick";
+    yes.textContent = "Yes";
+    yes.title = `Confirm it is ${name}, and keep this frame as an example`;
+    yes.disabled = who.loading;
+    yes.addEventListener("click", () => tagPerson(name, record));
+    const no = document.createElement("button");
+    no.type = "button";
+    no.className = "who-pick";
+    no.textContent = "No";
+    no.title = `It is not ${name}`;
+    no.disabled = who.loading;
+    no.addEventListener("click", () => rejectPerson(name, record));
+    suggest.append(text, yes, no);
+  }
+
   // "Who is this?" is the wrong question of a clip with two people in it.
   el("who-label").textContent = crowded(record)
     ? `Who is in this? (${record.people_count} people)`
@@ -1647,6 +1726,30 @@ async function tagPerson(name, record) {
   showWhoNote(note);
 }
 
+async function rejectPerson(name, record) {
+  if (who.loading) return;
+  who.loading = true;
+  renderWho(record);
+  let note = "";
+  try {
+    const result = await post(
+      `/api/library/event/${encodeURIComponent(record.id)}/who`,
+      { reject: name }
+    );
+    if (result && result.id) {
+      Object.assign(record, result);
+      note = `Noted: not ${name}.`;
+    } else {
+      showMessage("Could not save that", (result && result.message) || "The server said no.");
+    }
+  } catch (err) {
+    showMessage("Could not save that", "The server is unreachable.");
+  }
+  who.loading = false;
+  renderWho(record);
+  showWhoNote(note);
+}
+
 // Asked for in a dialog of its own rather than window.prompt(), which some
 // browsers suppress and which cannot be styled or cancelled cleanly.
 function newPerson() {
@@ -1676,6 +1779,15 @@ const serverSettings = {
   // from what the server has: null until changed, "reset" to forget them.
   providers: [],
   providersEdit: null,
+  // How each running provider has been doing, by id, from the server.
+  status: {},
+};
+
+const TASK_LABELS = {
+  describe: "Descriptions",
+  identify: "Identification",
+  summarize: "Daily summaries",
+  scenes: "Scene learning",
 };
 
 async function openServerSettings() {
@@ -1692,6 +1804,103 @@ async function openServerSettings() {
   }
   resetSettingsEdits();
   renderServerSettings();
+  refreshProviderStatus();
+  clearInterval(serverSettings.statusTimer);
+  serverSettings.statusTimer = setInterval(() => {
+    if (dialog.open) refreshProviderStatus();
+    else clearInterval(serverSettings.statusTimer);
+  }, 15000);
+}
+
+async function refreshProviderStatus() {
+  try {
+    const body = await getJSON("/api/providers/status");
+    serverSettings.status = Object.fromEntries(
+      (body.providers || []).map((item) => [item.id, item])
+    );
+  } catch (err) {
+    return;
+  }
+  // In place, not by redrawing the cards: that would take focus from a field
+  // somebody is typing in.
+  for (const item of serverSettings.providers) {
+    const line = item.statusLine;
+    if (!line) continue;
+    line.textContent = providerStatusText(item);
+    line.classList.toggle("warn", Boolean((serverSettings.status[item.id] || {}).cooling_down));
+  }
+}
+
+// One line on how a provider has done since the server started.
+function providerStatusText(item) {
+  const stat = serverSettings.status[item.id];
+  if (!item.id || !stat) return "Not in use until saved and restarted.";
+  if (!stat.requests) return "No requests yet since the server started.";
+  const parts = [`${stat.answered} answered`];
+  if (stat.failed) parts.push(`${stat.failed} failed`);
+  if (stat.unusable) parts.push(`${stat.unusable} unusable`);
+  if (stat.average_seconds !== null) parts.push(`avg ${stat.average_seconds}s`);
+  if (stat.last_ok) parts.push(`last answer ${clockTime(stat.last_ok)}`);
+  let text = parts.join(" · ");
+  if (stat.cooling_down) text += ` · skipped for another ${stat.cooling_down}s`;
+  if (stat.last_error) {
+    text += ` · last problem: ${stat.last_error} at ${clockTime(stat.last_error_at)}`;
+  }
+  return text;
+}
+
+async function testProvider(item) {
+  item.testing = true;
+  item.testResult = null;
+  renderProviders();
+  let result;
+  try {
+    result = await post("/api/providers/test", {
+      id: item.id,
+      provider: item.provider,
+      url: item.url,
+      model: item.model,
+      api_key: item.clearKey ? "" : item.newKey,
+      reasoning: item.reasoning || "",
+    });
+  } catch (err) {
+    result = { ok: false, error: "The server is unreachable." };
+  }
+  item.testing = false;
+  item.testResult = result.ok
+    ? { ok: true, text: `OK in ${result.seconds}s: “${result.reply}”` }
+    : { ok: false, text: result.error || "The test failed." };
+  renderProviders();
+}
+
+function providerTasks(item, tasks) {
+  const box = document.createElement("div");
+  box.className = "ss-ptasks";
+  const span = document.createElement("span");
+  span.textContent = "Use for";
+  span.title = "Leave all ticked, or none, to use it for everything.";
+  box.append(span);
+  const chosen = item.tasks.length ? item.tasks : tasks;
+  for (const task of tasks) {
+    const label = document.createElement("label");
+    const box_ = document.createElement("input");
+    box_.type = "checkbox";
+    box_.checked = chosen.includes(task);
+    box_.disabled = !serverSettings.data.editable;
+    box_.addEventListener("change", () => {
+      const now = new Set(item.tasks.length ? item.tasks : tasks);
+      if (box_.checked) now.add(task);
+      else now.delete(task);
+      // All of them, or none, both mean everything: store that as empty.
+      item.tasks = now.size === tasks.length ? [] : tasks.filter((t) => now.has(t));
+      serverSettings.providersEdit = "list";
+      refreshSettingsState();
+      renderProviders();
+    });
+    label.append(box_, ` ${TASK_LABELS[task] || task}`);
+    box.append(label);
+  }
+  return box;
 }
 
 function resetSettingsEdits() {
@@ -1702,6 +1911,7 @@ function resetSettingsEdits() {
     ...item,
     pause: item.pause ?? "",
     reasoning: item.reasoning || "",
+    tasks: item.tasks || [],
     newKey: "",
     clearKey: false,
   }));
@@ -1883,7 +2093,30 @@ function renderProviders() {
         (v) => { item.pause = v; }),
       providerThinking(item, data.providers.reasoning || []),
     );
-    card.append(head, fields);
+    const foot = document.createElement("div");
+    foot.className = "ss-pfoot";
+    const stat = document.createElement("p");
+    stat.className = "ss-pstatus";
+    const cooling = (serverSettings.status[item.id] || {}).cooling_down;
+    stat.classList.toggle("warn", Boolean(cooling));
+    stat.textContent = providerStatusText(item);
+    item.statusLine = stat;
+    const test = providerButton(
+      item.testing ? "Testing…" : "Test",
+      "Send this provider one picture now, as entered here",
+      () => testProvider(item),
+      item.testing,
+    );
+    // Testing changes nothing, so it is allowed even when settings are read-only.
+    test.disabled = Boolean(item.testing);
+    foot.append(stat, test);
+    card.append(head, fields, providerTasks(item, data.providers.tasks || []), foot);
+    if (item.testResult) {
+      const result = document.createElement("p");
+      result.className = `ss-ptest ${item.testResult.ok ? "ok" : "error"}`;
+      result.textContent = item.testResult.text;
+      card.append(result);
+    }
     return card;
   });
 
@@ -1896,6 +2129,7 @@ function renderProviders() {
       key_set: false,
       pause: "",
       reasoning: "",
+      tasks: [],
       newKey: "",
       clearKey: false,
     });
@@ -2012,6 +2246,7 @@ const SETTING_SOURCES = {
 function renderServerSettings() {
   const { data } = serverSettings;
   el("ss-readonly").hidden = data.editable;
+  el("ss-import").disabled = !data.editable;
   const groups = data.groups.map((group) => {
     const box = document.createElement("fieldset");
     box.className = "ss-group";
@@ -2096,6 +2331,7 @@ async function saveServerSettings(e) {
         clear_key: item.clearKey,
         pause: String(item.pause ?? "").trim() || null,
         reasoning: item.reasoning || "",
+        tasks: item.tasks || [],
       }));
     }
     result = await post("/api/settings", payload);
@@ -2143,10 +2379,295 @@ async function restartServer() {
   el("ss-restart").disabled = false;
 }
 
+// After a restore or an import: the server's view replaces whatever was
+// being edited, which no longer means anything.
+function settingsReplaced(result, note) {
+  serverSettings.data = result;
+  resetSettingsEdits();
+  renderServerSettings();
+  setSettingsStatus(note);
+  if (!el("ss-history").hidden) loadSettingsHistory();
+}
+
+async function loadSettingsHistory() {
+  const list = el("ss-history-list");
+  let versions;
+  try {
+    versions = (await getJSON("/api/settings/history")).versions || [];
+  } catch (err) {
+    list.replaceChildren();
+    setSettingsStatus("Could not load the history.", true);
+    return;
+  }
+  if (!versions.length) {
+    const empty = document.createElement("li");
+    empty.className = "ss-help";
+    empty.textContent = "Nothing yet: a version is kept each time settings are saved.";
+    list.replaceChildren(empty);
+    return;
+  }
+  list.replaceChildren(
+    ...versions.map((version) => {
+      const item = document.createElement("li");
+      const when = document.createElement("strong");
+      when.textContent = fullTime(version.time);
+      const what = document.createElement("span");
+      what.textContent = version.changed.length
+        ? `before ${version.changed.join(", ")} changed`
+        : "no differences";
+      item.append(when, what);
+      if (serverSettings.data && serverSettings.data.editable) {
+        const restore = document.createElement("button");
+        restore.type = "button";
+        restore.className = "ss-reset";
+        restore.textContent = "Restore";
+        confirmClick(restore, "Restore it?", () => restoreSettings(version.id));
+        item.append(restore);
+      }
+      return item;
+    })
+  );
+}
+
+async function restoreSettings(id) {
+  setSettingsStatus("Restoring…");
+  let result;
+  try {
+    result = await post("/api/settings/restore", { id });
+  } catch (err) {
+    setSettingsStatus("The server is unreachable.", true);
+    return;
+  }
+  if (result.status !== "ok") {
+    setSettingsStatus(result.message || "Not restored.", true);
+    loadSettingsHistory();
+    return;
+  }
+  settingsReplaced(result, "Restored. Restart to apply it.");
+}
+
+async function importSettings(file) {
+  if (!file) return;
+  setSettingsStatus("Importing…");
+  let result;
+  try {
+    const text = await file.text();
+    result = await post("/api/settings/import", { text });
+  } catch (err) {
+    setSettingsStatus("Could not import that file.", true);
+    return;
+  }
+  if (result.status !== "ok") {
+    setSettingsStatus(result.message || "Not imported.", true);
+    return;
+  }
+  const skipped = result.skipped || [];
+  settingsReplaced(
+    result,
+    `Imported. Restart to apply it.${
+      skipped.length ? ` Skipped, as not settings this screen manages: ${skipped.join(", ")}.` : ""
+    }`
+  );
+}
+
 function setupServerSettings() {
   el("open-server-settings").addEventListener("click", openServerSettings);
+  el("ss-history-toggle").addEventListener("click", () => {
+    const panel = el("ss-history");
+    panel.hidden = !panel.hidden;
+    el("ss-history-toggle").setAttribute("aria-expanded", String(!panel.hidden));
+    if (!panel.hidden) loadSettingsHistory();
+  });
+  el("ss-import").addEventListener("click", () => el("ss-import-file").click());
+  el("ss-import-file").addEventListener("change", (e) => {
+    importSettings(e.target.files[0]);
+    e.target.value = "";
+  });
   el("server-settings-form").addEventListener("submit", saveServerSettings);
   el("ss-restart").addEventListener("click", restartServer);
+}
+
+// Notification rules, per camera. Saved on every change: there is no draft
+// to lose, and each change is small.
+const SNOOZES = [
+  ["", "Not snoozed"],
+  ["1", "Snooze 1 hour"],
+  ["4", "Snooze 4 hours"],
+  ["8", "Snooze 8 hours"],
+  ["12", "Snooze 12 hours"],
+  ["24", "Snooze 24 hours"],
+  ["72", "Snooze 3 days"],
+  ["168", "Snooze 1 week"],
+];
+const ONLY_LABELS = [
+  ["", "Anything notifiable"],
+  ["people", "Only people"],
+  ["unknown", "Only unrecognised people"],
+];
+
+let notifyRules = [];
+
+async function openRules() {
+  hideMenu();
+  el("rules-list").replaceChildren();
+  setRulesStatus("Loading…");
+  showModal(el("rules-dialog"));
+  try {
+    const body = await getJSON("/api/notify/rules");
+    notifyRules = body.cameras || [];
+    setRulesStatus(
+      body.configured ? "" : "Push notifications are not set up (NTFY_URL), so these do nothing yet."
+    );
+  } catch (err) {
+    setRulesStatus("Could not load the rules.", true);
+    return;
+  }
+  renderRules();
+}
+
+function setRulesStatus(text, error = false) {
+  const status = el("rules-status");
+  status.textContent = text;
+  status.hidden = !text;
+  status.classList.toggle("error", error);
+}
+
+async function saveRules(cameras, changes) {
+  setRulesStatus("Saving…");
+  let body;
+  try {
+    body = await post("/api/notify/rules", { cameras, ...changes });
+  } catch (err) {
+    setRulesStatus("The server is unreachable.", true);
+    return;
+  }
+  if (body.status !== "ok") {
+    setRulesStatus(body.message || "The server said no.", true);
+  } else {
+    notifyRules = body.cameras || notifyRules;
+    setRulesStatus("Saved.");
+    setTimeout(() => {
+      if (el("rules-status").textContent === "Saved.") setRulesStatus("");
+    }, 2000);
+  }
+  renderRules();
+}
+
+function ruleSelect(options, value, label, onChange) {
+  const select = document.createElement("select");
+  select.setAttribute("aria-label", label);
+  for (const [v, text] of options) {
+    const option = document.createElement("option");
+    option.value = v;
+    option.textContent = text;
+    select.append(option);
+  }
+  select.value = value;
+  select.addEventListener("change", () => onChange(select.value));
+  return select;
+}
+
+function snoozeControl(cameras, until, label) {
+  const options = until
+    ? [["keep", `Snoozed until ${friendlyTime(until)}`], ["0", "End snooze"], ...SNOOZES.slice(1)]
+    : SNOOZES;
+  return ruleSelect(options, until ? "keep" : "", label, (value) => {
+    if (value === "keep" || value === "") return;
+    saveRules(cameras, { snooze_hours: Number(value) });
+  });
+}
+
+function quietControl(rule) {
+  const box = document.createElement("span");
+  box.className = "rule-quiet";
+  const [from, to] = (rule.quiet || "-").split("-");
+  const start = document.createElement("input");
+  start.type = "time";
+  start.value = from || "";
+  start.setAttribute("aria-label", `Quiet from, ${rule.camera}`);
+  const end = document.createElement("input");
+  end.type = "time";
+  end.value = to || "";
+  end.setAttribute("aria-label", `Quiet until, ${rule.camera}`);
+  const apply = () => {
+    if (!start.value && !end.value) {
+      if (rule.quiet) saveRules([rule.slug], { quiet: "" });
+      return;
+    }
+    if (start.value && end.value && start.value !== end.value) {
+      saveRules([rule.slug], { quiet: `${start.value}-${end.value}` });
+    }
+  };
+  start.addEventListener("change", apply);
+  end.addEventListener("change", apply);
+  const label = document.createElement("span");
+  label.textContent = "Quiet";
+  const dash = document.createElement("span");
+  dash.textContent = "–";
+  box.append(label, start, dash, end);
+  if (rule.quiet) {
+    const clear = document.createElement("button");
+    clear.type = "button";
+    clear.className = "ss-reset";
+    clear.textContent = "Clear";
+    clear.addEventListener("click", () => saveRules([rule.slug], { quiet: "" }));
+    box.append(clear);
+  }
+  return box;
+}
+
+function renderRules() {
+  const list = el("rules-list");
+  if (!notifyRules.length) {
+    const empty = document.createElement("p");
+    empty.className = "people-empty";
+    empty.textContent = "No cameras yet.";
+    list.replaceChildren(empty);
+    return;
+  }
+  const sites = new Map();
+  for (const rule of notifyRules) {
+    if (!sites.has(rule.site)) sites.set(rule.site, []);
+    sites.get(rule.site).push(rule);
+  }
+  const blocks = [];
+  for (const [site, cameras] of sites) {
+    const section = document.createElement("section");
+    section.className = "rules-site";
+    const head = document.createElement("div");
+    head.className = "rules-site-head";
+    const title = document.createElement("strong");
+    title.textContent = site || "Cameras";
+    const all = ruleSelect(
+      [["", `Snooze every camera here…`], ...SNOOZES.slice(1), ["0", "End every snooze here"]],
+      "",
+      `Snooze every camera at ${site || "this location"}`,
+      (value) => {
+        if (value !== "") saveRules(cameras.map((c) => c.slug), { snooze_hours: Number(value) });
+      }
+    );
+    head.append(title, all);
+    section.append(head);
+    for (const rule of cameras) {
+      const row = document.createElement("div");
+      row.className = "rule-row";
+      row.classList.toggle("snoozed", Boolean(rule.snooze_until));
+      const name = document.createElement("span");
+      name.className = "rule-camera";
+      name.textContent = rule.camera;
+      row.append(
+        name,
+        snoozeControl([rule.slug], rule.snooze_until, `Snooze ${rule.camera}`),
+        ruleSelect(ONLY_LABELS, rule.only || "", `What ${rule.camera} notifies about`, (value) =>
+          saveRules([rule.slug], { only: value })
+        ),
+        quietControl(rule),
+      );
+      section.append(row);
+    }
+    blocks.push(section);
+  }
+  list.replaceChildren(...blocks);
 }
 
 // Everyone enrolled, with the frames they are recognised by. A frame that
@@ -2192,7 +2713,24 @@ function renderPeopleList() {
       confirmClick(forget, "Forget them?", () =>
         forgetPerson(person.slug, null, `Forgot ${person.name}.`)
       );
-      head.append(name, count, forget);
+      const floor = document.createElement("select");
+      floor.className = "person-floor";
+      floor.title = "How sure the model must be before it names " + person.name;
+      floor.setAttribute("aria-label", `Confidence needed to name ${person.name}`);
+      for (const [value, text] of [
+        ["", "Default confidence"],
+        ["low", "Name at low confidence"],
+        ["medium", "Name at medium confidence"],
+        ["high", "Name only at high confidence"],
+      ]) {
+        const option = document.createElement("option");
+        option.value = value;
+        option.textContent = text;
+        floor.append(option);
+      }
+      floor.value = person.min_confidence || "";
+      floor.addEventListener("change", () => setPersonFloor(person, floor));
+      head.append(name, count, floor, forget);
 
       const refs = document.createElement("div");
       refs.className = "refs";
@@ -2220,6 +2758,26 @@ function renderPeopleList() {
       return box;
     })
   );
+}
+
+async function setPersonFloor(person, select) {
+  select.disabled = true;
+  try {
+    const result = await post(`/api/people/${encodeURIComponent(person.slug)}`, {
+      min_confidence: select.value,
+    });
+    if (result.status === "ok") {
+      who.people = result.people || who.people;
+      person.min_confidence = select.value;
+    } else {
+      select.value = person.min_confidence || "";
+      showMessage("Could not save that", result.message || "The server said no.");
+    }
+  } catch (err) {
+    select.value = person.min_confidence || "";
+    showMessage("Could not save that", "The server is unreachable.");
+  }
+  select.disabled = false;
 }
 
 async function forgetPerson(slug, reference, done) {
@@ -3169,12 +3727,13 @@ function mergeIntoLibrary(record) {
 }
 
 function matchesFilters(record) {
-  const { camera, kind, subject, q, until, starred } = lib.filters;
+  const { camera, kind, subject, q, since, until, starred } = lib.filters;
   if (camera && record.slug !== camera) return false;
   if (starred && !record.starred) return false;
   if (kind && record.kind !== kind) return false;
   if (subject && !(record.subjects || []).includes(subject)) return false;
   if (until && new Date(record.stamp) > new Date(endOfDay(until, viewZone()))) return false;
+  if (since && new Date(record.stamp).getTime() < homeMidnight(since, viewZone())) return false;
   if (q) {
     const { tags, text } = splitSearch(q);
     if (tags.some((tag) => !(record.tags || []).includes(tag))) return false;
@@ -3433,12 +3992,14 @@ function filtersFrom(params) {
   const allowed = (id, value) =>
     [...el(id).options].some((option) => option.value === value) ? value : "";
   const until = params.get("until") || "";
+  const since = params.get("since") || "";
   return {
     camera: params.get("camera") || "",
     kind: allowed("filter-kind", params.get("kind") || ""),
     subject: allowed("filter-subject", params.get("subject") || ""),
     q: params.get("q") || "",
     until: /^\d{4}-\d{2}-\d{2}$/.test(until) ? until : "",
+    since: /^\d{4}-\d{2}-\d{2}$/.test(since) ? since : "",
     starred: params.get("starred") === "1" ? "1" : "",
   };
 }
@@ -3642,6 +4203,7 @@ function setupSettings() {
   setupNtfy();
   setupDaily();
   el("open-people").addEventListener("click", openPeople);
+  el("open-rules").addEventListener("click", openRules);
   setupServerSettings();
   setupScene();
   el("open-help").addEventListener("click", openHelp);
@@ -4370,8 +4932,19 @@ el("detail-timeline-people").addEventListener("change", (e) =>
 );
 el("filter-search").addEventListener("input", () => {
   clearTimeout(searchTimer);
+  // A question waits for Enter or Ask: searching for its literal words
+  // as they are typed would only flash "nothing found".
+  if (el("filter-search").value.trim().endsWith("?")) return;
   searchTimer = setTimeout(applyFilters, 250);
 });
+el("filter-search").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && el("filter-search").value.trim().endsWith("?")) {
+    e.preventDefault();
+    askLibrary();
+  }
+});
+el("filter-ask").addEventListener("click", askLibrary);
+el("filter-since").addEventListener("change", applyFilters);
 
 el("who-new").addEventListener("click", newPerson);
 el("name-cancel").addEventListener("click", () => closeDialog(el("name-dialog"), ""));

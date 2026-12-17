@@ -464,3 +464,125 @@ def test_resolve_list_reasoning(monkeypatch):
             monkeypatch,
             {"VISION_PROVIDERS": '[{"provider": "ollama", "reasoning": "lots"}]'},
         )
+
+
+async def test_tasks_limit_which_providers_are_asked(monkeypatch):
+    _two(monkeypatch)
+    config.VISION_PROVIDERS[0]["tasks"] = ["identify"]
+    session = _ByEndpoint({SECOND: _FakeResponse(200, _reply("small did it"))})
+    result = await vision.describe(session, [b"jpeg"])
+    assert result["summary"] == "small did it"
+    assert [e for e, _, _ in session.asked] == [SECOND]
+
+
+async def test_a_task_nobody_takes_goes_to_everyone(monkeypatch):
+    _two(monkeypatch)
+    for provider in config.VISION_PROVIDERS:
+        provider["tasks"] = ["identify"]
+    session = _ByEndpoint({FIRST: _FakeResponse(200, _reply("first"))})
+    assert (await vision.describe(session, [b"jpeg"]))["summary"] == "first"
+
+
+async def test_status_counts_answers_failures_and_cooldown(monkeypatch):
+    _two(monkeypatch)
+    session = _ByEndpoint(
+        {FIRST: _FakeResponse(500, "boom"), SECOND: _FakeResponse(200, _reply("ok"))}
+    )
+    await vision.describe(session, [b"jpeg"])
+    first, second = vision.status()
+    assert (first["failed"], first["answered"]) == (1, 0)
+    assert first["last_error"] == "HTTP 500"
+    assert first["cooling_down"] > 0
+    assert (second["answered"], second["cooling_down"]) == (1, 0)
+    assert second["last_ok"]
+    assert vision.stats()["a"][1]["by_task"] == {"describe:failed": 1}
+
+
+async def test_recovery_is_reported_once_after_an_outage(monkeypatch):
+    _two(monkeypatch)
+    down = ConnectionRefusedError("refused")
+    session = _ByEndpoint({FIRST: down, SECOND: down})
+    assert await vision.describe(session, [b"jpeg"]) is None
+    assert vision.take_recovery() is False
+    session.answers[SECOND] = _FakeResponse(200, _reply("back"))
+    await vision.describe(session, [b"jpeg"])
+    assert vision.take_recovery() is True
+    assert vision.take_recovery() is False
+
+
+async def test_an_unusable_reply_is_not_an_outage(monkeypatch):
+    _two(monkeypatch)
+    empty = json.dumps({"choices": [{"message": {"content": ""}}]})
+    session = _ByEndpoint(
+        {FIRST: _FakeResponse(200, empty), SECOND: _FakeResponse(200, empty)}
+    )
+    await vision.describe(session, [b"jpeg"])
+    session.answers[FIRST] = _FakeResponse(200, _reply("fine"))
+    await vision.describe(session, [b"jpeg"])
+    assert vision.take_recovery() is False
+
+
+@pytest.mark.parametrize(
+    ("answer", "expected"),
+    [
+        (
+            _FakeResponse(
+                200, json.dumps({"choices": [{"message": {"content": "A yard."}}]})
+            ),
+            {"ok": True, "reply": "A yard."},
+        ),
+        (
+            ConnectionRefusedError("no"),
+            {"ok": False, "error": "Unreachable, or timed out."},
+        ),
+        (_FakeResponse(401, "bad key"), {"ok": False, "error": "HTTP 401: bad key"}),
+        (
+            _FakeResponse(
+                200,
+                json.dumps(
+                    {
+                        "choices": [
+                            {"message": {"content": ""}, "finish_reason": "length"}
+                        ]
+                    }
+                ),
+            ),
+            {"ok": False},
+        ),
+    ],
+)
+async def test_test_reports_plainly(monkeypatch, answer, expected):
+    _two(monkeypatch)
+    session = _ByEndpoint({FIRST: answer})
+    result = await vision.test(session, config.VISION_PROVIDERS[0], b"jpeg")
+    for key, value in expected.items():
+        assert result[key] == value
+    if not result["ok"] and "length" in result.get("error", ""):
+        assert "Thinking" in result["error"]
+    # A test is not traffic: no counts, no cooldown.
+    assert vision.status()[0]["requests"] == 0
+    assert vision.status()[0]["cooling_down"] == 0
+
+
+def test_resolve_list_tasks(monkeypatch):
+    _reload_config(
+        monkeypatch,
+        {
+            "VISION_PROVIDERS": json.dumps(
+                [
+                    {"provider": "ollama", "tasks": ["Scenes", "describe"]},
+                    {
+                        "provider": "ollama",
+                        "id": "x",
+                        "tasks": list(("describe", "identify", "summarize", "scenes")),
+                    },
+                ]
+            )
+        },
+    )
+    assert [p["tasks"] for p in config.VISION_PROVIDERS] == [["describe", "scenes"], []]
+    with pytest.raises(SystemExit, match="tasks must be among"):
+        _reload_config(
+            monkeypatch,
+            {"VISION_PROVIDERS": '[{"provider": "ollama", "tasks": ["dance"]}]'},
+        )

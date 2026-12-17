@@ -34,8 +34,15 @@ It runs on your own machine, and the descriptions come from a model on your own 
 - **Motion clips with descriptions.** Blynky samples frames from each clip and has a vision model describe them. Each description also lists what it found (`person`, `animal`, `vehicle` or `package`), and that list drives the filters and alerts. Captures are tagged too: `#person`, `#vehicle`, `#night`, a few finer tags like `#dog` or `#delivery`, and the names of people it recognises (or `#unknown` when it doesn't).
 - **A full library.** Every clip and still is saved, grouped by day and searchable by text or `#tag`. You can filter by camera or by what was seen, and jump to any date. Star the captures worth keeping, and show only those with one click.
 - **Phone alerts through [ntfy](https://ntfy.sh).** An alert carries the description and a frame from the clip, and tapping it can open that capture in Blynky. You choose which subjects trigger one, there's a cooldown for each camera, and you can pause alerts from the UI.
+- **One alert per incident, and rules per camera.** Activity at one location without a five-minute gap is one incident: it alerts once, then again only for something new, such as a stranger, someone recognised, or another kind of subject. Each camera, or a whole location, can be snoozed, given quiet hours in its own time zone, or set to alert only for people or only for people it doesn't recognise.
+- **Home Assistant and other automations.** A webhook posts each alert as JSON, with links to the frame and clip, so an automation can turn on lights or announce a visitor.
+- **Ask the library a question.** Type something like *"the dog in the back yard last week?"* and the model turns it into the library's filters (camera, subject, tags, dates), which you can see and adjust.
 - **Daily summaries (optional).** Once a day is over, the model reads that day's descriptions and writes a two- or three-sentence summary of it: for each camera, for each location (Blink system), for all cameras together, or any mix of those. Summaries appear on each camera's page and at the top of each day in the library, and can be pushed to ntfy or emailed each night, the email being one message with all of the night's summaries in it. Past days can be summarized one at a time or all at once, with a warning about token use first.
-- **Known people (optional).** Tag a person in a few captures and the model will guess who later visitors are ("Looks like Alex"). Recognised people can get quieter alerts, or none at all.
+- **Known people (optional).** Tag a person in a few captures and the model will guess who later visitors are ("Looks like Alex"). Recognised people can get quieter alerts, or none at all. A guess below the confidence bar is offered as *"Might be Alex?"* to confirm or reject, and the bar can be set for each person and each camera.
+- **Scene memory (experimental).** Blynky learns what each camera usually sees, such as the parked car or the neighbour's flag, and notes such as "the silver SUV is Deb's", so descriptions and summaries mention what is new.
+- **Several models, in order.** List more than one vision provider (Ollama, Gemini, or any OpenAI-compatible server such as LM Studio) and the next is asked when one is down or answers badly. A provider can be limited to some tasks, and a reasoning model's thinking can be turned off. Clips missed while every provider was down are described when one comes back.
+- **Settings in the browser.** **Server settings** edits what used to mean editing `.env`, checks it before saving, shows how each provider is doing with a **Test** button, and keeps a history of past versions to restore. Settings can be exported without secrets and imported again.
+- **Prometheus metrics.** `/metrics` reports provider requests and failures, archive size, clips waiting for a description, and alerts sent.
 - **Catches what polling misses.** **Sync now** pulls recent clips from the cloud and from the sync modules' storage, including clips recorded while Blynky wasn't running.
 - **Copes with Blink changes.** Cameras renamed, re-added or moved between systems are picked up without a restart, and their history stays with them.
 - **Works well as a wall display or phone app.** It has light and dark themes, keyboard shortcuts, an optional chime, desktop alerts and a keep-awake mode, and you can add it to a phone's home screen.
@@ -52,6 +59,7 @@ flowchart LR
     M -- WebSocket --> UI[Browser UI]
     M -. person seen,<br>daily summary .-> N[ntfy → phone]
     M -. nightly summaries,<br>one email .-> E[SMTP → inbox]
+    M -. alerts as JSON .-> H[Webhook →<br>Home Assistant]
 ```
 
 Blink has no push API, so Blynky polls, no more often than once a minute so it doesn't overload Blink's servers. Expect motion to show up tens of seconds after it happens, because the clip has to finish uploading to Blink first.
@@ -118,6 +126,8 @@ Keep these in mind too:
 
 Every setting is an environment variable, and all of them are optional. Put them in `.env` (start from [`.env.example`](.env.example)) or set them in the shell. A value already set in the environment beats the one in `.env`.
 
+Most of them can also be changed in the browser, under **Server settings…** in the menu. Those are saved to `DATA_DIR/settings.env`, which beats both the environment and `.env`, and apply after a restart from the same screen. `SETTINGS_UI=0` makes that screen read-only. See [Server settings](docs/guide.md#server-settings).
+
 **Under Docker,** `compose.yaml` fixes `HOST`, `PORT`, `DATA_DIR` and `CREDFILE`. To choose which host address the port is published on, use `BIND_ADDR` and `HOST_PORT` (default `127.0.0.1:8080`) instead, and `HOST_DATA_DIR` (default `./data`) for where the archive lives on the host. `BLYNKY_TAG` picks which published image it pulls, `latest` by default; see [The published image](docs/guide.md#the-published-image) for the tags and how to upgrade.
 
 <details open>
@@ -125,7 +135,10 @@ Every setting is an environment variable, and all of them are optional. Put them
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `VISION_PROVIDER` | `ollama` | Vision provider: `ollama`, `gemini`, or `openai-compatible` |
+| `VISION_PROVIDERS` | unset | Several vision providers as JSON, first choice first; when one fails the next is asked. Each entry has `provider`, and optionally `url`, `model`, `api_key`, `pause`, `reasoning` (`none`, `low`, `medium`, `high`) and `tasks` (any of `describe`, `identify`, `summarize`, `scenes`). Replaces the single-provider settings below. See [`.env.example`](.env.example) |
+| `VISION_FAILOVER_COOLDOWN` | `300` | Seconds a failed provider is skipped while a later one answers |
+| `VISION_CONNECT_TIMEOUT` | `10` | Seconds to wait for a provider to accept a connection before moving on |
+| `VISION_PROVIDER` | `ollama` | Vision provider, when there is only one: `ollama`, `gemini`, or `openai-compatible` |
 | `OLLAMA_URL` | `http://localhost:11434/v1` | OpenAI-compatible Ollama endpoint |
 | `OLLAMA_MODEL` | `gemma4:e4b` | Vision model for Ollama; any vision-capable model works. A `:cloud` model sends the frames to Ollama's servers. See [Choosing a model](docs/guide.md#choosing-a-model) |
 | `PROVIDER_PAUSE` | `0` | Minimum seconds between requests to vision provider |
@@ -143,6 +156,8 @@ Every setting is an environment variable, and all of them are optional. Put them
 | `POLL_SECONDS` | `60` | Seconds between Blink polls (minimum 60) |
 | `DATA_DIR` | `./data` | Where clips, stills and state are written |
 | `CREDFILE` | `./.blink_creds.json` | Where the Blink session token is saved |
+| `SETTINGS_UI` | `1` | `0` makes the **Server settings** screen read-only |
+| `METRICS_TOKEN` | unset | Lets a Prometheus scraper read `/metrics` without signing in, sent as a Bearer token. See [Metrics](docs/guide.md#metrics) |
 
 </details>
 
@@ -189,11 +204,13 @@ Every setting is an environment variable, and all of them are optional. Put them
 | `NTFY_SUBJECTS` | `person` | Subjects that trigger an alert: `person`, `animal`, `vehicle`, `package` |
 | `NTFY_PRIORITY` | `4` | ntfy priority, from 1 (min) to 5 (max) |
 | `NTFY_COOLDOWN` | `120` | Seconds before the same camera may alert again |
+| `NTFY_INCIDENT_GAP` | `300` | Seconds without activity at a location that end an incident. Within one, only something new alerts again. See [Incidents](docs/guide.md#incidents) |
 | `NTFY_TIMEOUT` | `15` | Seconds before giving up on reaching the ntfy server |
 | `NTFY_TOKEN` | unset | Access token for an ntfy server that requires one, sent as a Bearer token. See [Running your own ntfy server](docs/guide.md#running-your-own-ntfy-server) |
 | `BLYNKY_URL` | unset | Address your phone reaches Blynky at, such as `https://blynky.your-tailnet.ts.net`. When set, tapping a notification opens that capture. See [Security](#security) |
 | `IDENTIFY` | `1` | Guess who a person is, once people have been tagged |
-| `IDENTIFY_MIN_CONFIDENCE` | `high` | Least confidence that counts as a match (`low`, `medium`, `high`) |
+| `IDENTIFY_MIN_CONFIDENCE` | `high` | Least confidence that counts as a match (`low`, `medium`, `high`). Each person's own setting in **Known people** beats it |
+| `IDENTIFY_CAMERA_CONFIDENCE` | empty | The same for particular cameras, such as `Back Yard=medium`, comma separated |
 | `MAX_REFERENCES` | `5` | Reference frames kept per person |
 | `IDENTIFY_MAX_IMAGES` | `12` | Reference frames sent in one identification |
 | `IDENTIFY_TIMEOUT` | `240` | Seconds before giving up on an identification |
@@ -205,6 +222,9 @@ Every setting is an environment variable, and all of them are optional. Put them
 | `NTFY_SKIP_KNOWN` | `0` | `1` sends nothing when everyone seen is recognised |
 | `NTFY_DAILY` | unset | `1` pushes each night's daily summaries to ntfy. The **Send to ntfy** switch in the settings menu overrides this once used |
 | `NTFY_DAILY_PRIORITY` | `2` | ntfy priority for those summaries. Low, so they arrive without a sound |
+| `WEBHOOK_URL` | unset | Also posts each alert as JSON here, such as a Home Assistant webhook. See [Home Assistant and other automations](docs/guide.md#home-assistant-and-other-automations) |
+| `WEBHOOK_TOKEN` | unset | Sent as a Bearer token with each webhook call |
+| `WEBHOOK_TIMEOUT` | `10` | Seconds before giving up on the webhook |
 | `SMTP_HOST` | unset | SMTP server hostname (e.g. `smtp.gmail.com`) for emailing daily summaries |
 | `SMTP_PORT` | `587` | SMTP server port (`587` for STARTTLS, `465` for SSL) |
 | `SMTP_STARTTLS` | `1` | `1` upgrades the connection with STARTTLS |
@@ -248,8 +268,12 @@ data/
   people/<person>/                        reference frames for known people
   daily/<camera>/<YYYY-MM-DD>.json        one camera's summary of one day
   daily/_location-<system>/, daily/_all/  the same for a location, or every camera
+  scenes/                                 what each camera usually sees (scene memory)
   cameras.json                            every name each camera has had
   ntfy.json, daily.json, email.json       settings changed from the settings menu
+  notify-rules.json                       snoozes, quiet hours and filters per camera
+  settings.env                            settings saved from Server settings
+  settings-history/                       the versions before each save, newest 20
   .session_secret                         signs login sessions, when AUTH_USER is set
 ```
 
@@ -265,7 +289,10 @@ The **[guide](docs/guide.md)** covers each part in depth:
 - why stills can be [hours or months old](docs/guide.md#how-old-the-stills-are)
 - [how identification works](docs/guide.md#known-people), and why it isn't face recognition
 - [daily summaries](docs/guide.md#daily-summaries): what is sent to the model, when, and what it costs
-- [opening a capture from a notification](docs/guide.md#opening-the-capture-from-a-notification)
+- [opening a capture from a notification](docs/guide.md#opening-the-capture-from-a-notification), [incidents](docs/guide.md#incidents) and [notification rules](docs/guide.md#notification-rules)
+- [Home Assistant and other automations](docs/guide.md#home-assistant-and-other-automations) through the webhook
+- [Server settings](docs/guide.md#server-settings), several providers in order, and [Prometheus metrics](docs/guide.md#metrics)
+- [scene memory](docs/guide.md#scene-memory-experimental)
 - [where Blink keeps a clip](docs/guide.md#where-blink-keeps-a-clip-and-the-sync-now-button) and what **Sync now** recovers
 - the [Docker build](docs/guide.md#docker-in-depth) and how blinkpy is pinned
 

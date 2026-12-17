@@ -211,6 +211,11 @@ IDENTIFY_TIMEOUT = _int("IDENTIFY_TIMEOUT", 240)
 # medium-confidence match on evidence as thin as "lean build and dark hair".
 IDENTIFY_MIN_CONFIDENCE = os.environ.get("IDENTIFY_MIN_CONFIDENCE", "high")
 
+# Per-camera overrides of IDENTIFY_MIN_CONFIDENCE, such as
+# "Front Door=medium, Garage=high". A person's own setting (in the people
+# dialog) wins over both.
+IDENTIFY_CAMERA_CONFIDENCE = os.environ.get("IDENTIFY_CAMERA_CONFIDENCE", "")
+
 IDENTIFY_SYSTEM_PROMPT = (
     "You identify whether a person in security camera footage is someone "
     "already known. You are shown labeled reference images of known people, "
@@ -318,6 +323,11 @@ AUTH_ENABLED = bool(AUTH_USER and AUTH_PASSWORD)
 # now and then never has to sign in again.
 AUTH_SESSION_DAYS = max(1, _int("AUTH_SESSION_DAYS", 365))
 
+# Lets a Prometheus scraper read /metrics without signing in, by sending
+# "Authorization: Bearer <token>". Unset, /metrics needs a login like
+# everything else (or nothing, with no login set up).
+METRICS_TOKEN = os.environ.get("METRICS_TOKEN", "").strip()
+
 # The key sessions are signed with, made on first use. Deleting it signs out
 # every device; so does changing AUTH_USER or AUTH_PASSWORD.
 SESSION_SECRET = DATA_DIR / ".session_secret"
@@ -360,6 +370,21 @@ NTFY_SKIP_KNOWN = os.environ.get("NTFY_SKIP_KNOWN") == "1"
 # Seconds one camera must wait before it may notify again. A camera stuck
 # facing a swaying branch would otherwise spend the daily quota by morning.
 NTFY_COOLDOWN = _int("NTFY_COOLDOWN", 120)
+
+# Seconds without activity at a location (a Blink system) that end an
+# incident. Within one, a push goes out only for something new: a kind of
+# subject, a person recognised, or somebody unrecognised, not yet pushed
+# about. 0 turns grouping off, leaving only NTFY_COOLDOWN per camera.
+NTFY_INCIDENT_GAP = _int("NTFY_INCIDENT_GAP", 300)
+
+# Where to POST every described motion event as JSON, such as a Home
+# Assistant webhook trigger: http://homeassistant.local:8123/api/webhook/<id>.
+WEBHOOK_URL = os.environ.get("WEBHOOK_URL", "").strip()
+if WEBHOOK_URL and not WEBHOOK_URL.startswith(("http://", "https://")):
+    raise SystemExit("WEBHOOK_URL must start with http:// or https://.")
+# Sent as "Authorization: Bearer <token>", for receivers that want one.
+WEBHOOK_TOKEN = os.environ.get("WEBHOOK_TOKEN", "").strip()
+WEBHOOK_TIMEOUT = _int("WEBHOOK_TIMEOUT", 10)
 
 # Where a pause set from the settings menu is kept, so a restart does not
 # quietly turn notifications back on before the time someone asked for.

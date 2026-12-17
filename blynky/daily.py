@@ -318,6 +318,10 @@ class Daily:
             )
         return changed
 
+    def location_zone(self, name):
+        """Return a location's zone by its system name, or None for the server's."""
+        return self._zones.get(slugify(name or "")) if name else None
+
     def _warn_once(self, key, message, *args):
         if key not in self._warned:
             self._warned.add(key)

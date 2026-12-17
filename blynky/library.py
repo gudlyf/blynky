@@ -139,6 +139,13 @@ def make_record(kind, camera, slug, stamp, **extra):
         # Always a guess: the UI must never present it as fact.
         "who": None,
         "who_confidence": None,
+        # Names the model guessed below the confidence needed: offered for
+        # somebody to confirm, never treated as recognised.
+        "who_suggested": [],
+        "who_suggested_confidence": None,
+        # Names somebody said this is not, so the model is not believed if it
+        # guesses them again.
+        "who_rejected": [],
         # Stills only: what the image hashed to, so an unchanged picture is
         # recognised as one we already hold.
         "digest": None,
@@ -460,6 +467,10 @@ def _record_from_parts(kind, slug, prefix, parts, names):
     who = stored.get("who")
     record["who"] = who if isinstance(who, list) else None
     record["who_confidence"] = stored.get("who_confidence")
+    for key in ("who_suggested", "who_rejected"):
+        value = stored.get(key)
+        record[key] = [str(v) for v in value] if isinstance(value, list) else []
+    record["who_suggested_confidence"] = stored.get("who_suggested_confidence")
     subjects = stored.get("subjects")
     if isinstance(subjects, list):
         record["subjects"] = subjects
@@ -619,6 +630,7 @@ class Library:
         limit=60,
         until=None,
         starred=False,
+        since=None,
     ):
         """Page through the archive, newest first.
 
@@ -641,6 +653,8 @@ class Library:
             if subject and subject not in (record["subjects"] or ()):
                 continue
             if until and (parse_stamp(record["stamp"]) or _EPOCH) > until:
+                continue
+            if since and (parse_stamp(record["stamp"]) or _EPOCH) < since:
                 continue
             if tags and not tags.issubset(record["tags"]):
                 continue
