@@ -9,7 +9,10 @@ behaves, where things are kept, and why it works the way it does.
 - [The timeline](#the-timeline)
 - [Daily summaries](#daily-summaries)
 - [What the model saw](#what-the-model-saw)
+- [Choosing a model](#choosing-a-model)
 - [Using Gemini as an alternative model](#using-gemini-as-an-alternative-model)
+- [Using Groq or another OpenAI-compatible provider](#using-groq-or-another-openai-compatible-provider)
+- [Using several models in order](#using-several-models-in-order)
 - [Notifications](#notifications)
 - [Known people](#known-people)
 - [Scene memory (experimental)](#scene-memory-experimental)
@@ -625,6 +628,40 @@ IDENTIFY=0
 - If a model limits how many images can be sent in a single request (such as
   3 images on `qwen/qwen3.8-27b`), set `MAX_FRAMES` accordingly and keep
   `IDENTIFY=0`.
+
+## Using several models in order
+
+`VISION_PROVIDERS` lists more than one provider, first choice first. When one
+can't be reached, answers with an error, or gives a reply that can't be used
+(empty, or not the JSON asked for), the next is asked, and the one that failed
+is skipped for `VISION_FAILOVER_COOLDOWN` seconds (300) while a later one
+answers. Only the last one tried retries on 429 and 503; the others pass the
+request on straight away. **Server settings** edits the same list, and the
+whole list replaces `VISION_PROVIDER` and its settings.
+
+```bash
+VISION_PROVIDERS=[{"provider":"openai-compatible","url":"http://192.168.1.20:1234/v1","model":"qwen/qwen3.8-27b","reasoning":"none"},{"provider":"ollama","url":"http://192.168.1.30:11434/v1","model":"gemma4:e4b","tasks":["describe","identify"]}]
+```
+
+Each entry takes `provider` (`ollama`, `gemini` or `openai-compatible`) and
+optionally:
+
+- `url`, `model`, `api_key` and `pause`, as the single-provider settings above.
+  LM Studio's server is an `openai-compatible` entry at
+  `http://<host>:1234/v1`.
+- `reasoning`: `none`, `low`, `medium` or `high`, sent as `reasoning_effort`.
+  Thinking models such as `glm-5.3-flash:cloud` or qwen can spend the whole
+  `MAX_TOKENS` budget thinking and answer nothing; `none` stops that and is
+  faster. Leave it out for models that don't think, since Ollama refuses it
+  for them.
+- `tasks`: any of `describe`, `identify`, `summarize` (daily summaries and
+  library questions) and `scenes`. A provider with a list is only asked for
+  those; a task no provider lists goes to all of them.
+
+A connection that isn't accepted within `VISION_CONNECT_TIMEOUT` seconds (10)
+counts as a failure, so a machine that is switched off doesn't hold up every
+clip. When every provider failed and one answers again, the clips that went
+undescribed in between are described then, if `BACKFILL` is on.
 
 ## Notifications
 
