@@ -642,8 +642,10 @@ async def restore(version):
     """
     if not isinstance(version, str) or not _VERSION.match(version):
         raise ValueError("No such version.")
-    path = _history_dir() / f"{version}.env"
-    if not path.is_file():
+    # Pick from the files actually kept rather than building a path from
+    # the request, so nothing outside the history folder can be named.
+    path = next((kept for kept in _versions() if kept.stem == version), None)
+    if path is None:
         raise ValueError("No such version.")
     values = _values(path)
     problem = await _starts_with(values)
