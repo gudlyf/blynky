@@ -8,29 +8,39 @@ import random
 import re
 import time
 
-from aiohttp import ClientTimeout
+from aiohttp import ClientTimeout, ConnectionTimeoutError
 
 from . import config
 
 _LOGGER = logging.getLogger(__name__)
 
-# Track the timestamp of the last request to pace calls across the process.
-_last_request_time = 0.0
+# When each provider was last asked, by id, to pace calls across the process.
+_last_request = {}
 _pacer_lock = asyncio.Lock()
 
+# Providers that failed recently, by id, and when they may be asked again.
+_down_until = {}
 
-async def _pace():
-    """Ensure at least config.VISION_PAUSE seconds elapsed since last call."""
-    pause = config.VISION_PAUSE
+# The model behind the last answer, for whatever records who wrote what.
+_last_model = None
+
+
+def last_model():
+    """Return the model that gave the most recent usable answer."""
+    return _last_model or config.VISION_MODEL
+
+
+async def _pace(provider):
+    """Ensure at least the provider's pause has passed since it was last asked."""
+    pause = provider["pause"]
     if pause <= 0:
         return
-    global _last_request_time
     async with _pacer_lock:
         now = time.monotonic()
-        elapsed = now - _last_request_time
+        elapsed = now - _last_request.get(provider["id"], 0.0)
         if elapsed < pause:
             await asyncio.sleep(pause - elapsed)
-        _last_request_time = time.monotonic()
+        _last_request[provider["id"]] = time.monotonic()
 
 
 def _retry_delay(response_headers, attempt):
@@ -47,39 +57,55 @@ def _retry_delay(response_headers, attempt):
     return base + jitter
 
 
-async def _post_chat(session, messages, timeout):
-    """Post chat request with rate-limiting pacing and retry on 429/503."""
-    endpoint = f"{config.VISION_URL.rstrip('/')}/chat/completions"
+def _label(provider):
+    return f"{provider['provider']} {provider['model']}"
+
+
+async def _post_chat(session, provider, messages, timeout, retry):
+    """Post one chat request to one provider. Returns (status, text).
+
+    status is None when the provider could not be reached at all. Rate limits
+    (429), busy (503) and timeouts are retried, with backoff, only when
+    `retry` is set: with a later provider to fall back on, asking that one
+    beats waiting on this one.
+    """
+    endpoint = f"{provider['url'].rstrip('/')}/chat/completions"
     headers = (
-        {"Authorization": f"Bearer {config.VISION_API_KEY}"}
-        if config.VISION_API_KEY
+        {"Authorization": f"Bearer {provider['api_key']}"}
+        if provider["api_key"]
         else {}
     )
     body = {
-        "model": config.VISION_MODEL,
+        "model": provider["model"],
         "max_tokens": config.MAX_TOKENS,
         "messages": messages,
     }
-    max_retries = config.VISION_MAX_RETRIES
+    if provider.get("reasoning"):
+        body["reasoning_effort"] = provider["reasoning"]
+    max_retries = config.VISION_MAX_RETRIES if retry else 0
+    name = _label(provider)
 
     for attempt in range(max_retries + 1):
-        await _pace()
+        await _pace(provider)
         try:
             response = await session.post(
                 endpoint,
                 headers=headers,
                 json=body,
-                timeout=ClientTimeout(total=timeout),
+                timeout=ClientTimeout(
+                    total=timeout, connect=config.VISION_CONNECT_TIMEOUT
+                ),
             )
             text = await response.text()
             if response.status == 200:
-                return response, text
+                return response.status, text
 
             # Transient rate-limit (429) or high demand / unavailable (503)
             if response.status in (429, 503) and attempt < max_retries:
                 delay = _retry_delay(response.headers, attempt)
                 _LOGGER.warning(
-                    "vision API returned %s (attempt %d/%d), retrying in %.1fs: %s",
+                    "%s returned %s (attempt %d/%d), retrying in %.1fs: %s",
+                    name,
                     response.status,
                     attempt + 1,
                     max_retries,
@@ -89,25 +115,111 @@ async def _post_chat(session, messages, timeout):
                 await asyncio.sleep(delay)
                 continue
 
-            _LOGGER.error("vision model returned %s: %s", response.status, text[:300])
-            return response, text
+            _LOGGER.error("%s returned %s: %s", name, response.status, text[:300])
+            return response.status, text
+        except ConnectionTimeoutError:
+            # The machine is off or unreachable: retrying will not help soon.
+            _LOGGER.error(
+                "%s did not accept a connection within %ss",
+                name,
+                config.VISION_CONNECT_TIMEOUT,
+            )
+            return None, None
         except (TimeoutError, asyncio.TimeoutError):
             if attempt < max_retries:
                 delay = _retry_delay({}, attempt)
                 _LOGGER.warning(
-                    "vision request timed out (attempt %d/%d), retrying in %.1fs",
+                    "%s timed out (attempt %d/%d), retrying in %.1fs",
+                    name,
                     attempt + 1,
                     max_retries,
                     delay,
                 )
                 await asyncio.sleep(delay)
                 continue
-            _LOGGER.error("vision model timed out after %ss", timeout)
+            _LOGGER.error("%s timed out after %ss", name, timeout)
             return None, None
         except Exception as error:  # noqa: BLE001
-            _LOGGER.error("vision request failed: %s", error)
+            _LOGGER.error("%s request failed: %s", name, error)
             return None, None
     return None, None
+
+
+def _in_order():
+    """Return the providers to try, first choice first, skipping any cooling down.
+
+    When every one of them is cooling down, all are tried anyway: something
+    may have come back, and the alternative is not asking at all.
+    """
+    now = time.monotonic()
+    ready = [p for p in config.VISION_PROVIDERS if _down_until.get(p["id"], 0) <= now]
+    return ready or list(config.VISION_PROVIDERS)
+
+
+async def _ask(session, messages, timeout, read, what):
+    """Ask each provider in turn until one gives a usable answer.
+
+    `read` turns the reply's first choice into the result, or None if there
+    is nothing usable in it (and says why in the log). Returns the result, or
+    None if every provider failed. A provider that could not be reached, or
+    answered with an error, is passed over for VISION_FAILOVER_COOLDOWN
+    seconds; one that answered but unusably is not, since that is as often
+    the one request as the model.
+    """
+    global _last_model
+    order = _in_order()
+    for index, provider in enumerate(order):
+        later = index < len(order) - 1
+        status, text = await _post_chat(
+            session, provider, messages, timeout, retry=not later
+        )
+        if status != 200 or not text:
+            _down_until[provider["id"]] = (
+                time.monotonic() + config.VISION_FAILOVER_COOLDOWN
+            )
+        else:
+            _down_until.pop(provider["id"], None)
+            try:
+                result = read(json.loads(text)["choices"][0])
+            except (KeyError, IndexError, TypeError, ValueError) as error:
+                _LOGGER.error("could not parse %s response: %s", what, error)
+                result = None
+            except Exception as error:  # noqa: BLE001 - never kill the caller
+                _LOGGER.error("%s request failed: %s", what, error)
+                result = None
+            if result is not None:
+                _last_model = provider["model"]
+                if provider is not config.VISION_PROVIDERS[0]:
+                    _LOGGER.info("%s answered by %s", what, _label(provider))
+                return result
+        if later:
+            _LOGGER.warning(
+                "%s: %s failed, trying %s",
+                what,
+                _label(provider),
+                _label(order[index + 1]),
+            )
+    return None
+
+
+def _empty_reply(choice, what):
+    """Log why a reply held nothing usable."""
+    finish = choice.get("finish_reason")
+    if finish == "length":
+        # A reasoning model that spends its whole budget thinking returns
+        # an empty content field rather than an error.
+        _LOGGER.error(
+            "%s ran out of tokens - raise MAX_TOKENS, or set the provider's"
+            " thinking to none",
+            what,
+        )
+    else:
+        _LOGGER.error(
+            "%s: no usable reply (finish_reason=%s): %r",
+            what,
+            finish,
+            (choice["message"].get("content") or "")[:200],
+        )
 
 
 # A model that ignores "JSON and nothing else" usually still wraps the JSON in
@@ -261,8 +373,12 @@ def _coerce(payload):
             count = None
 
     night = payload.get("night")
+    background = payload.get("background")
     return {
         "summary": summary,
+        # Only asked for with SCENE_MEMORY on; None means it was not given,
+        # which a scene must not learn from as "nothing stood still".
+        "background": background if isinstance(background, list) else None,
         "subjects": subjects,
         "details": details,
         "people_count": count,
@@ -317,6 +433,7 @@ def parse_reply(text):
         "details": [],
         "people_count": None,
         "night": None,
+        "background": None,
     }
 
 
@@ -395,34 +512,34 @@ async def identify(session, images, gallery):
         {"role": "user", "content": content},
     ]
 
-    response, text = await _post_chat(
-        session, messages, timeout=config.IDENTIFY_TIMEOUT
-    )
-    if response is None or response.status != 200 or not text:
-        return None
-
-    try:
-        choice = json.loads(text)["choices"][0]
+    def read(choice):
+        if not (choice["message"].get("content") or "").strip():
+            _empty_reply(choice, "identification")
+            return None
         return parse_identity(choice["message"].get("content"))
-    except (KeyError, IndexError, ValueError) as error:
-        _LOGGER.error("could not parse identify response: %s", error)
-    except Exception as error:  # noqa: BLE001 - never kill the poll loop
-        _LOGGER.error("identify request failed: %s", error)
-    return None
+
+    return await _ask(
+        session, messages, config.IDENTIFY_TIMEOUT, read, "identification"
+    )
 
 
-async def describe(session, images):
+async def describe(session, images, scene=""):
     """Ask the vision model what is in the frames.
 
-    Returns `{"summary", "subjects", "details", "people_count", "night"}`, or
-    None if the model
-    could not be reached or gave nothing back at all. `subjects` is None when
-    the model did not report any, which is not the same as reporting none.
+    Returns `{"summary", "subjects", "details", "people_count", "night",
+    "background"}`, or None if the model could not be reached or gave nothing
+    back at all. `subjects` is None when the model did not report any, which
+    is not the same as reporting none. `scene` is what the camera's scene
+    memory has to say about it, already worded for the prompt; with
+    SCENE_MEMORY on, the reply also lists what stayed still, in `background`.
     """
     if not images:
         return None
 
-    content = [{"type": "text", "text": config.PROMPT}]
+    prompt = config.PROMPT
+    if config.SCENE_MEMORY:
+        prompt += config.SCENE_PROMPT + (scene or "")
+    content = [{"type": "text", "text": prompt}]
     content.extend(_encode(payload) for payload in images)
 
     messages = [
@@ -430,32 +547,14 @@ async def describe(session, images):
         {"role": "user", "content": content},
     ]
 
-    response, text = await _post_chat(session, messages, timeout=config.VISION_TIMEOUT)
-    if response is None or response.status != 200 or not text:
-        return None
-
-    try:
-        choice = json.loads(text)["choices"][0]
-        raw_content = choice["message"].get("content")
-        reply = parse_reply(raw_content)
+    def read(choice):
+        reply = parse_reply(choice["message"].get("content"))
         if reply:
             return reply
-        finish = choice.get("finish_reason")
-        if finish == "length":
-            # A reasoning model that spends its whole budget thinking returns
-            # an empty content field rather than an error.
-            _LOGGER.error("vision model ran out of tokens - raise MAX_TOKENS")
-        else:
-            _LOGGER.error(
-                "vision model returned no usable reply (finish_reason=%s): %r",
-                finish,
-                (raw_content or "")[:200],
-            )
-    except (KeyError, IndexError, ValueError) as error:
-        _LOGGER.error("could not parse vision response: %s", error)
-    except Exception as error:  # noqa: BLE001 - never kill the poll loop
-        _LOGGER.error("vision request failed: %s", error)
-    return None
+        _empty_reply(choice, "description")
+        return None
+
+    return await _ask(session, messages, config.VISION_TIMEOUT, read, "description")
 
 
 def parse_digest(text):
@@ -478,14 +577,15 @@ def parse_digest(text):
     return text or None
 
 
-async def summarize_day(session, camera, day, lines, group=None):
+async def summarize_day(session, camera, day, lines, group=None, scene=""):
     """Ask the model for a short account of one camera or a group of cameras.
 
     `day` is a date, `lines` the day's descriptions as "HH:MM text", oldest
     first. With `group` - a heading such as "Location: Home" - the lines come
     from several cameras, as "HH:MM Camera: text", and `camera` is ignored.
     Returns the summary text, or None if the model could not be reached or
-    gave nothing back. Text only: no frames are sent.
+    gave nothing back. Text only: no frames are sent. `scene` is what scene
+    memory knows about the cameras, already worded for the prompt.
     """
     if not lines:
         return None
@@ -501,31 +601,71 @@ async def summarize_day(session, camera, day, lines, group=None):
         {"role": "system", "content": config.DAILY_SYSTEM_PROMPT},
         {
             "role": "user",
-            "content": heading + "\n".join(lines) + "\n\n" + prompt,
+            "content": heading + "\n".join(lines) + (scene or "") + "\n\n" + prompt,
         },
     ]
 
-    response, text = await _post_chat(session, messages, timeout=config.VISION_TIMEOUT)
-    if response is None or response.status != 200 or not text:
-        return None
-
-    try:
-        choice = json.loads(text)["choices"][0]
-        raw_content = choice["message"].get("content")
-        digest = parse_digest(raw_content)
+    def read(choice):
+        digest = parse_digest(choice["message"].get("content"))
         if digest:
             return digest
-        finish = choice.get("finish_reason")
-        if finish == "length":
-            _LOGGER.error("daily summary ran out of tokens - raise MAX_TOKENS")
-        else:
-            _LOGGER.error(
-                "model returned no daily summary (finish_reason=%s): %r",
-                finish,
-                (raw_content or "")[:200],
-            )
-    except (KeyError, IndexError, ValueError) as error:
-        _LOGGER.error("could not parse daily summary response: %s", error)
-    except Exception as error:  # noqa: BLE001 - never kill the caller's loop
-        _LOGGER.error("daily summary request failed: %s", error)
+        _empty_reply(choice, "daily summary")
+        return None
+
+    return await _ask(session, messages, config.VISION_TIMEOUT, read, "daily summary")
+
+
+def parse_usual(text):
+    """Read a scene relearning reply into a list of phrases, or None."""
+    for parsed in _json_in((text or "").strip()):
+        if isinstance(parsed, dict) and isinstance(parsed.get("usual"), list):
+            return [item for item in parsed["usual"] if isinstance(item, str)]
     return None
+
+
+async def learn_scene(session, scene):
+    """Ask what is normally in one camera's view, from its recent clips.
+
+    `scene` is what Scenes.learning_input() returns. Text only: no frames are
+    sent, just the lists of what stayed still in each clip. Returns a list of
+    phrases, possibly empty, or None if the model could not be reached or did
+    not answer in the shape asked for - which must leave the old list alone,
+    not wipe it.
+    """
+    lines = [
+        f"{n}. {'; '.join(seen) if seen else '(nothing stationary)'}"
+        for n, seen in enumerate(scene["observations"], 1)
+    ]
+    if not lines:
+        return None
+    parts = []
+    if scene.get("camera"):
+        parts.append(f"Camera: {scene['camera']}")
+    if scene.get("notes"):
+        parts.append(f"Owner's notes: {' '.join(scene['notes'].split())}")
+    if scene.get("usual"):
+        parts.append("Current list: " + "; ".join(scene["usual"]))
+    if scene.get("ignored"):
+        parts.append(
+            "The owner removed these; never list them: " + "; ".join(scene["ignored"])
+        )
+    parts.append(
+        f"Stationary things in the last {len(lines)} clips:\n" + "\n".join(lines)
+    )
+    messages = [
+        {"role": "system", "content": config.SCENE_LEARN_SYSTEM_PROMPT},
+        {
+            "role": "user",
+            "content": "\n\n".join(parts) + "\n\n" + config.SCENE_LEARN_PROMPT,
+        },
+    ]
+
+    def read(choice):
+        usual = parse_usual(choice["message"].get("content"))
+        if usual is None:
+            _empty_reply(choice, "scene relearning")
+        return usual
+
+    return await _ask(
+        session, messages, config.VISION_TIMEOUT, read, "scene relearning"
+    )

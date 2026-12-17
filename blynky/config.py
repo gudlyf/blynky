@@ -9,10 +9,16 @@ from zoneinfo import ZoneInfo
 from dotenv import load_dotenv
 from slugify import slugify
 
+from . import providers, settings
+
 ROOT = Path(__file__).resolve().parent.parent
 
 # Values already in the real environment win; .env only fills the gaps.
 load_dotenv(ROOT / ".env")
+
+# Then what the settings screen saved, over both: see settings.py for why it
+# has to win. DATA_DIR itself cannot be set there, since it says where to look.
+settings.apply(os.environ.get("DATA_DIR") or ROOT / "data")
 
 # Python reads TZ once, at startup, so a TZ that only .env supplied - running
 # outside Docker - would otherwise be ignored. Windows has no tzset.
@@ -55,46 +61,33 @@ HOST = os.environ.get("HOST", "127.0.0.1")
 PORT = _int("PORT", 8080)
 
 
-def _require_vision(value, name):
-    if not value:
-        raise SystemExit(
-            f"{name} is required when VISION_PROVIDER is {VISION_PROVIDER}."
-        )
-
-
-VISION_PROVIDER = os.environ.get("VISION_PROVIDER", "").strip().lower() or "ollama"
+# The vision models to ask, in order: when one fails - unreachable, an error,
+# or a reply that cannot be used - the next is tried. VISION_PROVIDERS lists
+# them as JSON; without it, VISION_PROVIDER and its OLLAMA_*, GEMINI_* or
+# OPENAI_COMPAT_* settings name one, as before. See providers.py.
 VISION_PAUSE = _float("PROVIDER_PAUSE", 0)
-VISION_API_KEY = ""
+try:
+    VISION_PROVIDERS = providers.resolve(os.environ, VISION_PAUSE)
+except ValueError as error:
+    raise SystemExit(str(error)) from None
 
-if VISION_PROVIDER == "ollama":
-    VISION_URL = (os.environ.get("OLLAMA_URL") or "http://localhost:11434/v1").strip()
-    # Google's Gemma 4 at its 4B-effective size: a vision model that runs on
-    # Ollama itself, about 6.5 GB to pull. A model tagged :cloud would run on
-    # Ollama's servers instead, and every frame would leave this machine - fine
-    # if chosen, but not something a default should do.
-    VISION_MODEL = (os.environ.get("OLLAMA_MODEL") or "gemma4:e4b").strip()
-elif VISION_PROVIDER == "gemini":
-    VISION_URL = (
-        os.environ.get("GEMINI_URL")
-        or "https://generativelanguage.googleapis.com/v1beta/openai"
-    ).strip()
-    VISION_MODEL = (os.environ.get("GEMINI_MODEL") or "gemini-3.5-flash-lite").strip()
-    VISION_API_KEY = os.environ.get("GEMINI_API_KEY", "").strip()
-    _gemini_pause = _float("GEMINI_PAUSE", None)
-    if _gemini_pause is not None:
-        VISION_PAUSE = _gemini_pause
-    _require_vision(VISION_API_KEY, "GEMINI_API_KEY")
-elif VISION_PROVIDER == "openai-compatible":
-    VISION_URL = os.environ.get("OPENAI_COMPAT_URL", "").strip()
-    VISION_MODEL = os.environ.get("OPENAI_COMPAT_MODEL", "").strip()
-    VISION_API_KEY = os.environ.get("OPENAI_COMPAT_API_KEY", "").strip()
-    _require_vision(VISION_URL, "OPENAI_COMPAT_URL")
-    _require_vision(VISION_MODEL, "OPENAI_COMPAT_MODEL")
-else:
-    raise SystemExit(
-        "VISION_PROVIDER must be one of ollama, gemini, openai-compatible, "
-        f"not {VISION_PROVIDER!r}."
-    )
+# The first choice, for what reports a single provider and model.
+VISION_PROVIDER = VISION_PROVIDERS[0]["provider"]
+VISION_URL = VISION_PROVIDERS[0]["url"]
+VISION_MODEL = VISION_PROVIDERS[0]["model"]
+VISION_API_KEY = VISION_PROVIDERS[0]["api_key"]
+VISION_PAUSE = VISION_PROVIDERS[0]["pause"]
+
+# Seconds a provider that has just failed is passed over, while a later one
+# answers. Without this, a model whose machine is off would cost every clip
+# a full timeout before the next one is asked. When every provider is in its
+# cooldown they are all tried anyway, in order.
+VISION_FAILOVER_COOLDOWN = _int("VISION_FAILOVER_COOLDOWN", 300)
+
+# Seconds to wait for a provider to accept the connection. Separate from the
+# timeouts below, which allow for a slow model: a machine that is off can
+# otherwise hold a connection attempt for over a minute before it fails.
+VISION_CONNECT_TIMEOUT = _int("VISION_CONNECT_TIMEOUT", 10)
 
 MAX_FRAMES = _int("MAX_FRAMES", 4)
 # Reasoning models spend tokens thinking before they answer, so this needs
@@ -102,7 +95,9 @@ MAX_FRAMES = _int("MAX_FRAMES", 4)
 MAX_TOKENS = _int("MAX_TOKENS", 1500)
 VISION_TIMEOUT = _int("VISION_TIMEOUT", 180)
 
-# Max retries on transient errors (429 Rate Limit, 503 High Demand).
+# Max retries on transient errors (429 Rate Limit, 503 High Demand). With a
+# later provider to fall back on, a timeout is not retried: the next one is
+# asked instead.
 VISION_MAX_RETRIES = _int("VISION_MAX_RETRIES", 4)
 VISION_RETRY_DELAY = _float("VISION_RETRY_DELAY", 5.0)
 
@@ -235,6 +230,49 @@ IDENTIFY_PROMPT = (
     "there may be more than one, or none.\n"
     "confidence: how sure you are.\n"
     "why: a few words on what you matched on."
+)
+
+# Experimental. Teach each camera what its scene normally looks like, so the
+# descriptions stop announcing the two cars that are always in the driveway.
+# The model lists what stayed still in every clip; every so often those lists
+# are folded into a short "usually here" list for that camera, which is sent
+# with each later clip alongside any notes written for it ("the silver SUV is
+# Deb's"). Off unless set: it changes what the descriptions say, and the
+# learning is one more text-only model call per SCENE_LEARN_EVERY clips.
+SCENE_MEMORY = os.environ.get("SCENE_MEMORY") == "1"
+SCENE_DIR = DATA_DIR / "scenes"
+
+# Clips described between one relearning of a camera's scene and the next,
+# and before the first.
+SCENE_LEARN_EVERY = max(3, _int("SCENE_LEARN_EVERY", 15))
+
+# How many clips' worth of "what stayed still" each camera remembers, and so
+# how far back a relearning looks. A car sold last month drops out on its own.
+SCENE_OBSERVATIONS = max(SCENE_LEARN_EVERY, _int("SCENE_OBSERVATIONS", 40))
+
+# The most things one camera's "usually here" list may hold. Each is sent
+# with every clip from that camera.
+SCENE_MAX_ITEMS = _int("SCENE_MAX_ITEMS", 8)
+
+# The longest a camera's notes may be, in characters.
+SCENE_NOTES_MAX = 1000
+
+SCENE_LEARN_SYSTEM_PROMPT = (
+    "You maintain a short list of what is normally visible in one security "
+    "camera's view, so that its clip descriptions can leave those things out. "
+    "You are given lists of the stationary things seen in recent clips, one "
+    "line per clip. Be conservative: an item belongs on the list only if it "
+    "appears in roughly half the clips or more. Never list people or animals."
+)
+
+SCENE_LEARN_PROMPT = (
+    "Reply with JSON and nothing else, in exactly this shape:\n"
+    '{"usual": ["...", "..."]}\n'
+    "usual: at most " + str(SCENE_MAX_ITEMS) + " short phrases, each naming "
+    'one thing normally in view, such as "silver SUV parked on the left". '
+    "Merge different wordings of the same thing into one phrase. Where the "
+    "owner's notes name a thing, use their name for it. Use an empty list if "
+    "nothing recurs."
 )
 
 # Where to push a notification when a camera sees something worth knowing.
@@ -498,4 +536,45 @@ PROMPT = (
     "people_count: how many distinct people are visible, 0 if none.\n"
     "night: true if the footage is dark or in black-and-white infrared night "
     "vision, false if it is daylight or lit in colour."
+)
+
+# Added to PROMPT with SCENE_MEMORY on. Asked of every clip whether or not the
+# camera has learned anything yet: these lists are what it learns from, and
+# they have to keep naming the parked cars even once the summary stops.
+SCENE_PROMPT = (
+    '\nAlso add "background": [...] to the JSON: at most '
+    + str(SCENE_MAX_ITEMS)
+    + " short phrases for things that are visible but stayed still for the "
+    "whole clip - parked vehicles, bins, furniture, decorations. List them "
+    "even if the notes below tell you not to mention them in the summary. "
+    "Never people or animals. Use an empty list if there are none."
+)
+
+# What a camera's scene memory adds to each clip's prompt. {notes} and {usual}
+# are filled in, and a line with nothing to say is left out.
+SCENE_CONTEXT_HEAD = "\n\nAbout this camera, from its owner and from past clips:"
+SCENE_CONTEXT_NOTES = "\nOwner's notes: {notes}"
+SCENE_CONTEXT_USUAL = "\nUsually in view, and normally stationary: {usual}."
+SCENE_CONTEXT_RULES = (
+    "\nThe summary should be about what changed. Do not mention anything "
+    "usually in view unless it arrives, leaves, moves or is being used - and "
+    "then say so, using the owner's name for it (\"Deb's SUV pulls out\"). "
+    "The notes may name vehicles, objects and places; never use them to name "
+    "a person you can see. subjects and people_count are unchanged by any of "
+    "this: they still list everything you can see."
+)
+
+# What scene memory adds to a daily summary's prompt: the same notes and
+# "usually in view" lists, one line per camera the day covers. Many of the
+# day's descriptions may predate the list, and still mention the parked cars.
+SCENE_DAILY_HEAD = (
+    "\n\nWhat the owner has noted about these cameras, and what is usually "
+    "in view on each:"
+)
+SCENE_DAILY_LINE = "\n- {camera}:{notes}{usual}"
+SCENE_DAILY_RULES = (
+    "\nThings usually in view are not activity: mention them only where the "
+    "descriptions say they arrived, left or moved. Use the owner's names for "
+    "vehicles and things where they fit. Never use these notes to name a "
+    "person."
 )

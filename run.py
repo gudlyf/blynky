@@ -6,7 +6,7 @@ from pathlib import Path
 
 from aiohttp import ClientSession, web
 
-from blynky import config
+from blynky import config, settings
 from blynky.monitor import Monitor
 from blynky.server import create_app
 
@@ -29,7 +29,8 @@ async def main():
         if not await monitor.bootstrap():
             _LOGGER.info("not authenticated - sign in at the URL below")
 
-        runner = web.AppRunner(create_app(monitor))
+        app = create_app(monitor)
+        runner = web.AppRunner(app)
         await runner.setup()
         site = web.TCPSite(runner, config.HOST, config.PORT)
         try:
@@ -61,14 +62,21 @@ async def main():
                 config.HOST,
             )
         try:
-            await asyncio.Event().wait()
+            # Runs until interrupted, or until the settings screen asks for a
+            # restart.
+            await app["restart"].wait()
         finally:
             await monitor.stop()
             await runner.cleanup()
+    return True
 
 
 if __name__ == "__main__":
     try:
-        asyncio.run(main())
+        restarting = asyncio.run(main())
     except KeyboardInterrupt:
-        pass
+        restarting = False
+    if restarting:
+        _LOGGER.info("restarting to apply new settings")
+        logging.shutdown()
+        settings.restart()

@@ -394,6 +394,9 @@ function stepCamera(delta) {
 function renderDetailTools() {
   const camera = state.cameras.get(state.selected);
   const button = el("detail-snap");
+  const sceneButton = el("detail-scene");
+  sceneButton.hidden = !(camera && state.sceneMemory && camera.slug);
+  if (camera) sceneButton.onclick = () => openScene(camera.slug, camera.name);
   if (!camera) {
     button.hidden = true;
     return;
@@ -1510,6 +1513,9 @@ function openViewer(index) {
 
   renderWho(record);
 
+  el("viewer-scene-row").hidden = !(state.sceneMemory && record.slug);
+  el("viewer-scene").onclick = () => openScene(record.slug, record.camera);
+
   el("viewer-prev").disabled = index <= 0;
   el("viewer-next").disabled = index >= lib.items.length - 1 && !lib.next;
 
@@ -1658,6 +1664,491 @@ function newPerson() {
   input.focus();
 }
 
+// Server settings: what used to mean editing the environment or .env. Saved
+// to settings.env in the data folder, where they win over both, and applied
+// when the server restarts. Secrets never come back from the server - only
+// whether each is set - so an empty secret field means "leave it".
+const serverSettings = {
+  data: null,
+  changes: new Map(),
+  resets: new Set(),
+  // The vision providers being edited, in order, and whether that differs
+  // from what the server has: null until changed, "reset" to forget them.
+  providers: [],
+  providersEdit: null,
+};
+
+async function openServerSettings() {
+  hideMenu();
+  const dialog = el("server-settings");
+  el("ss-groups").replaceChildren();
+  setSettingsStatus("Loading…");
+  showModal(dialog);
+  try {
+    serverSettings.data = await getJSON("/api/settings");
+  } catch (err) {
+    setSettingsStatus("Could not load the settings.", true);
+    return;
+  }
+  resetSettingsEdits();
+  renderServerSettings();
+}
+
+function resetSettingsEdits() {
+  serverSettings.changes.clear();
+  serverSettings.resets.clear();
+  serverSettings.providersEdit = null;
+  serverSettings.providers = serverSettings.data.providers.list.map((item) => ({
+    ...item,
+    pause: item.pause ?? "",
+    reasoning: item.reasoning || "",
+    newKey: "",
+    clearKey: false,
+  }));
+}
+
+function setSettingsStatus(text, error = false) {
+  const status = el("ss-status");
+  status.textContent = text;
+  status.classList.toggle("error", error);
+}
+
+function settingsDirty() {
+  return (
+    serverSettings.changes.size > 0 ||
+    serverSettings.resets.size > 0 ||
+    serverSettings.providersEdit !== null
+  );
+}
+
+function refreshSettingsState() {
+  const { data } = serverSettings;
+  const dirty = settingsDirty();
+  el("ss-save").disabled = !dirty || !data.editable;
+  el("ss-restart").hidden = !data.restart || !data.editable;
+  if (dirty) setSettingsStatus("Unsaved changes.");
+  else if (data.restart) setSettingsStatus("Saved. Restart Blynky to apply.");
+  else setSettingsStatus("");
+}
+
+function providersChanged() {
+  serverSettings.providersEdit = "list";
+  renderProviders();
+  refreshSettingsState();
+}
+
+function providerInput(labelText, value, placeholder, onInput, type = "text") {
+  const wrap = document.createElement("label");
+  wrap.className = "ss-pfield";
+  const span = document.createElement("span");
+  span.textContent = labelText;
+  const input = document.createElement("input");
+  input.type = type;
+  input.value = value;
+  input.placeholder = placeholder || "";
+  input.spellcheck = false;
+  input.autocapitalize = "off";
+  input.autocomplete = type === "password" ? "new-password" : "off";
+  input.disabled = !serverSettings.data.editable;
+  input.addEventListener("input", () => {
+    onInput(input.value);
+    serverSettings.providersEdit = "list";
+    refreshSettingsState();
+  });
+  wrap.append(span, input);
+  return wrap;
+}
+
+// Sent as reasoning_effort. A thinking model left to its default can spend
+// the whole token budget reasoning and answer nothing.
+function providerThinking(item, levels) {
+  const wrap = document.createElement("label");
+  wrap.className = "ss-pfield";
+  const span = document.createElement("span");
+  span.textContent = "Thinking";
+  const select = document.createElement("select");
+  const labels = { "": "Model default", none: "Off (none)" };
+  for (const level of ["", ...levels]) {
+    const option = document.createElement("option");
+    option.value = level;
+    option.textContent = labels[level] || level;
+    select.append(option);
+  }
+  select.value = item.reasoning || "";
+  select.disabled = !serverSettings.data.editable;
+  select.title = "Off is faster and stops a thinking model running out of "
+    + "tokens. Leave at Model default for a model that cannot think.";
+  select.addEventListener("change", () => {
+    item.reasoning = select.value;
+    serverSettings.providersEdit = "list";
+    refreshSettingsState();
+  });
+  wrap.append(span, select);
+  return wrap;
+}
+
+function providerButton(text, title, onClick, disabled = false) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "btn ss-pbtn";
+  button.textContent = text;
+  button.title = title;
+  button.setAttribute("aria-label", title);
+  button.disabled = disabled || !serverSettings.data.editable;
+  button.addEventListener("click", onClick);
+  return button;
+}
+
+// The ordered list of vision models: each is asked in turn until one gives
+// a usable answer.
+function renderProviders() {
+  const box = el("ss-providers");
+  if (!box) return;
+  const { data, providers: list } = serverSettings;
+  const { defaults, kinds } = data.providers;
+  const cards = list.map((item, index) => {
+    const card = document.createElement("div");
+    card.className = "ss-provider";
+
+    const head = document.createElement("div");
+    head.className = "ss-phead";
+    const number = document.createElement("strong");
+    number.textContent = index === 0 ? "1. First choice" : `${index + 1}. Fallback`;
+    const kind = document.createElement("select");
+    kind.setAttribute("aria-label", `Provider ${index + 1} type`);
+    for (const name of kinds) {
+      const option = document.createElement("option");
+      option.value = name;
+      option.textContent = name;
+      kind.append(option);
+    }
+    kind.value = item.provider;
+    kind.disabled = !data.editable;
+    kind.addEventListener("change", () => {
+      // The old kind's defaults mean nothing to the new one.
+      const before = defaults[item.provider] || {};
+      if (item.url === before.url) item.url = "";
+      if (item.model === before.model) item.model = "";
+      item.provider = kind.value;
+      providersChanged();
+    });
+    const move = (to) => {
+      list.splice(to, 0, ...list.splice(index, 1));
+      providersChanged();
+    };
+    head.append(
+      number,
+      kind,
+      providerButton("↑", "Move up", () => move(index - 1), index === 0),
+      providerButton("↓", "Move down", () => move(index + 1), index === list.length - 1),
+      providerButton("✕", "Remove", () => {
+        list.splice(index, 1);
+        providersChanged();
+      }, list.length === 1),
+    );
+
+    const fields = document.createElement("div");
+    fields.className = "ss-pfields";
+    const fallback = defaults[item.provider] || {};
+    fields.append(
+      providerInput("URL", item.url === fallback.url ? "" : item.url,
+        fallback.url || "http://host:1234/v1", (v) => { item.url = v; }),
+      providerInput("Model", item.model === fallback.model ? "" : item.model,
+        fallback.model || "the id at /v1/models", (v) => { item.model = v; }),
+    );
+    const keyNote = item.clearKey
+      ? "Will be cleared"
+      : item.key_set
+        ? "Set - type to replace"
+        : item.provider === "gemini" ? "Required" : "Not set";
+    const key = providerInput("API key", item.newKey, keyNote, (v) => {
+      item.newKey = v;
+      item.clearKey = false;
+    }, "password");
+    if (item.key_set && data.editable) {
+      const clear = document.createElement("button");
+      clear.type = "button";
+      clear.className = "ss-reset";
+      clear.textContent = item.clearKey ? "Keep key" : "Clear key";
+      clear.addEventListener("click", () => {
+        item.clearKey = !item.clearKey;
+        item.newKey = "";
+        providersChanged();
+      });
+      key.append(clear);
+    }
+    fields.append(
+      key,
+      providerInput("Pause (seconds)", String(item.pause ?? ""), "Default",
+        (v) => { item.pause = v; }),
+      providerThinking(item, data.providers.reasoning || []),
+    );
+    card.append(head, fields);
+    return card;
+  });
+
+  const add = providerButton("Add a fallback", "Add a fallback provider", () => {
+    list.push({
+      id: "",
+      provider: "openai-compatible",
+      url: "",
+      model: "",
+      key_set: false,
+      pause: "",
+      reasoning: "",
+      newKey: "",
+      clearKey: false,
+    });
+    providersChanged();
+  }, list.length >= 8);
+  add.classList.remove("ss-pbtn");
+  add.textContent = "+ Add a fallback";
+  box.replaceChildren(...cards, add);
+}
+
+function providersBlock() {
+  const { data } = serverSettings;
+  const row = document.createElement("div");
+  row.className = "ss-row";
+  const head = document.createElement("div");
+  head.className = "ss-head";
+  const label = document.createElement("label");
+  label.textContent = "Providers, in order ";
+  const key = document.createElement("code");
+  key.textContent = "VISION_PROVIDERS";
+  label.append(key);
+  const source = document.createElement("span");
+  source.className = `ss-source ${data.providers.source}`;
+  source.textContent = SETTING_SOURCES[data.providers.source];
+  head.append(label, source);
+  if (data.providers.source === "settings" && data.editable) {
+    const reset = document.createElement("button");
+    reset.type = "button";
+    reset.className = "ss-reset";
+    reset.textContent = "Reset";
+    reset.title = "Stop saving the list here: the environment's applies again";
+    reset.addEventListener("click", () => {
+      const marked = serverSettings.providersEdit !== "reset";
+      serverSettings.providersEdit = marked ? "reset" : null;
+      reset.classList.toggle("armed", marked);
+      reset.textContent = marked ? "Will reset" : "Reset";
+      refreshSettingsState();
+    });
+    head.append(reset);
+  }
+  const help = document.createElement("p");
+  help.className = "ss-help";
+  help.textContent =
+    "Each is asked in turn until one answers. One that cannot be reached, " +
+    "or answers with an error, is skipped for a while after. Leave URL and " +
+    "model empty for the provider's default.";
+  const list = document.createElement("div");
+  list.id = "ss-providers";
+  list.className = "ss-providers";
+  row.append(head, help, list);
+  return row;
+}
+
+function settingControl(field) {
+  const id = `ss-${field.key}`;
+  const current = field.value ?? "";
+  let control;
+  if (field.kind === "bool" || field.kind === "choice") {
+    control = document.createElement("select");
+    const choices =
+      field.kind === "bool"
+        ? [["1", "On"], ["0", "Off"]]
+        : field.choices.map((choice) => [choice, choice]);
+    if (field.source === "default" && field.default === undefined) {
+      choices.unshift(["", "Not set"]);
+    }
+    for (const [value, text] of choices) {
+      const option = document.createElement("option");
+      option.value = value;
+      option.textContent = value === field.default ? `${text} (default)` : text;
+      control.append(option);
+    }
+    control.value = field.value ?? field.default ?? "";
+  } else {
+    control = document.createElement("input");
+    control.type = field.kind === "secret" ? "password" : "text";
+    control.spellcheck = false;
+    control.autocapitalize = "off";
+    if (field.kind === "secret") {
+      control.autocomplete = "new-password";
+      control.placeholder = field.set ? "Set - type to replace" : "Not set";
+    } else {
+      control.autocomplete = "off";
+      control.value = current;
+      if (field.default !== undefined) control.placeholder = field.default;
+      if (field.kind === "int") control.inputMode = "numeric";
+      if (field.kind === "float") control.inputMode = "decimal";
+    }
+  }
+  control.id = id;
+  control.disabled = !serverSettings.data.editable;
+  control.addEventListener(control.tagName === "SELECT" ? "change" : "input", () => {
+    const value = control.value;
+    serverSettings.resets.delete(field.key);
+    const unchanged =
+      field.kind === "secret"
+        ? value === ""
+        : control.tagName === "SELECT"
+          ? value === (field.value ?? field.default ?? "")
+          : value === current;
+    if (unchanged) serverSettings.changes.delete(field.key);
+    else serverSettings.changes.set(field.key, value);
+    refreshSettingsState();
+  });
+  return control;
+}
+
+const SETTING_SOURCES = {
+  settings: "Saved here",
+  environment: "From environment",
+  default: "Default",
+};
+
+function renderServerSettings() {
+  const { data } = serverSettings;
+  el("ss-readonly").hidden = data.editable;
+  const groups = data.groups.map((group) => {
+    const box = document.createElement("fieldset");
+    box.className = "ss-group";
+    const legend = document.createElement("legend");
+    legend.textContent = group.title;
+    box.append(legend);
+    if (group.title === "Vision model") box.append(providersBlock());
+    for (const field of group.fields) {
+      const row = document.createElement("div");
+      row.className = "ss-row";
+
+      const label = document.createElement("label");
+      label.htmlFor = `ss-${field.key}`;
+      label.textContent = field.label;
+      const key = document.createElement("code");
+      key.textContent = field.key;
+      label.append(" ", key);
+
+      const source = document.createElement("span");
+      source.className = `ss-source ${field.source}`;
+      source.textContent = SETTING_SOURCES[field.source];
+
+      const head = document.createElement("div");
+      head.className = "ss-head";
+      head.append(label, source);
+      if (field.source === "settings" && data.editable) {
+        const reset = document.createElement("button");
+        reset.type = "button";
+        reset.className = "ss-reset";
+        reset.textContent = "Reset";
+        reset.title = "Stop saving this here: the environment or default applies again";
+        reset.addEventListener("click", () => {
+          const marked = !serverSettings.resets.has(field.key);
+          if (marked) {
+            serverSettings.resets.add(field.key);
+            serverSettings.changes.delete(field.key);
+          } else {
+            serverSettings.resets.delete(field.key);
+          }
+          reset.classList.toggle("armed", marked);
+          reset.textContent = marked ? "Will reset" : "Reset";
+          refreshSettingsState();
+        });
+        head.append(reset);
+      }
+      row.append(head, settingControl(field));
+      if (field.help) {
+        const help = document.createElement("p");
+        help.className = "ss-help";
+        help.textContent = field.help;
+        row.append(help);
+      }
+      box.append(row);
+    }
+    return box;
+  });
+  el("ss-groups").replaceChildren(...groups);
+  renderProviders();
+  refreshSettingsState();
+}
+
+async function saveServerSettings(e) {
+  e.preventDefault();
+  if (!settingsDirty()) return;
+  const button = el("ss-save");
+  button.disabled = true;
+  setSettingsStatus("Checking…");
+  let result;
+  try {
+    const payload = {
+      set: Object.fromEntries(serverSettings.changes),
+      reset: [...serverSettings.resets],
+    };
+    if (serverSettings.providersEdit === "reset") payload.reset_providers = true;
+    if (serverSettings.providersEdit === "list") {
+      payload.providers = serverSettings.providers.map((item) => ({
+        id: item.id,
+        provider: item.provider,
+        url: item.url,
+        model: item.model,
+        api_key: item.newKey,
+        clear_key: item.clearKey,
+        pause: String(item.pause ?? "").trim() || null,
+        reasoning: item.reasoning || "",
+      }));
+    }
+    result = await post("/api/settings", payload);
+  } catch (err) {
+    setSettingsStatus("The server is unreachable.", true);
+    button.disabled = false;
+    return;
+  }
+  if (result.status !== "ok") {
+    setSettingsStatus(result.message || "Not saved.", true);
+    button.disabled = false;
+    return;
+  }
+  serverSettings.data = result;
+  resetSettingsEdits();
+  renderServerSettings();
+}
+
+async function restartServer() {
+  el("ss-restart").disabled = true;
+  el("ss-save").disabled = true;
+  setSettingsStatus("Restarting…");
+  try {
+    await post("/api/restart", {});
+  } catch (err) {
+    setSettingsStatus("The server is unreachable.", true);
+    el("ss-restart").disabled = false;
+    return;
+  }
+  // Give the old process time to go, then wait for the new one to answer.
+  await new Promise((resolve) => setTimeout(resolve, 1500));
+  for (let tries = 0; tries < 90; tries++) {
+    try {
+      const response = await fetch("/healthz", { cache: "no-store" });
+      if (response.ok) {
+        location.reload();
+        return;
+      }
+    } catch (err) {
+      // Still down.
+    }
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
+  setSettingsStatus("Blynky has not come back. The server log says why.", true);
+  el("ss-restart").disabled = false;
+}
+
+function setupServerSettings() {
+  el("open-server-settings").addEventListener("click", openServerSettings);
+  el("server-settings-form").addEventListener("submit", saveServerSettings);
+  el("ss-restart").addEventListener("click", restartServer);
+}
+
 // Everyone enrolled, with the frames they are recognised by. A frame that
 // shows the wrong person teaches the model the wrong thing, and until now
 // there was no way to take one back.
@@ -1746,6 +2237,152 @@ async function forgetPerson(slug, reference, done) {
   }
   renderPeopleList();
   if (lib.viewing !== null) renderWho(lib.items[lib.viewing]);
+}
+
+// ------------------------------------------------------------ scene memory
+
+// One camera's notes, and what it has learned is usually in view. Experimental
+// and off unless the server has SCENE_MEMORY=1, in which case the state
+// message says so and the buttons that open this appear.
+const scene = { slug: null, name: null, data: null, busy: false };
+
+async function openScene(slug, name) {
+  scene.slug = slug;
+  scene.name = name;
+  scene.data = null;
+  el("scene-title").textContent = `${name} — scene`;
+  el("scene-notes").value = "";
+  el("scene-saved").textContent = "";
+  renderScene();
+  showModal(el("scene-dialog"));
+  try {
+    const data = await getJSON(`/api/scenes/${encodeURIComponent(slug)}`);
+    // Another camera's dialog may have been opened while this one loaded.
+    if (scene.slug !== slug) return;
+    scene.data = data;
+    el("scene-notes").value = data.notes || "";
+  } catch (err) {
+    el("scene-status").textContent = "Could not load this camera's scene.";
+    return;
+  }
+  renderScene();
+}
+
+async function sceneRequest(payload, failure) {
+  if (scene.busy || !scene.slug) return null;
+  const slug = scene.slug;
+  scene.busy = true;
+  renderScene();
+  let result = null;
+  try {
+    result = await post(`/api/scenes/${encodeURIComponent(slug)}`, payload);
+    if (result.status === "error") {
+      showMessage(failure, result.message || "The server said no.");
+      result = null;
+    } else if (scene.slug === slug) {
+      scene.data = result;
+    }
+  } catch (err) {
+    showMessage(failure, "The server is unreachable or said no.");
+  }
+  scene.busy = false;
+  renderScene();
+  return result;
+}
+
+function sceneItem(text, label, title, payload, failure) {
+  const item = document.createElement("li");
+  item.append(text);
+  const button = document.createElement("button");
+  button.type = "button";
+  button.textContent = label;
+  button.title = title;
+  button.disabled = scene.busy;
+  button.addEventListener("click", () => sceneRequest(payload, failure));
+  item.append(button);
+  return item;
+}
+
+function renderScene() {
+  const data = scene.data;
+  const busy = scene.busy || !data;
+  el("scene-save").disabled = busy;
+  el("scene-learn").disabled = busy || !data.clips || data.learning;
+  el("scene-reset").disabled = busy || !(data.clips || data.usual.length);
+
+  const status = el("scene-status");
+  if (!data) {
+    status.textContent = "Loading…";
+  } else if (data.learning) {
+    status.textContent = "Learning from recent clips…";
+  } else if (!data.clips) {
+    status.textContent =
+      "Nothing learned yet. Each clip described from now on is noted, and " +
+      `after ${data.learn_every} the list is built.`;
+  } else {
+    const left = Math.max(0, data.learn_every - data.since_learn);
+    const when = data.learned_at ? `Updated ${friendlyTime(data.learned_at)}. ` : "";
+    status.textContent =
+      `${when}Learned from the last ${plural(data.clips, "clip")}; ` +
+      (left ? `next update in ${plural(left, "clip")}.` : "updating with the next clip.");
+  }
+
+  const usual = el("scene-usual");
+  usual.replaceChildren(
+    ...((data && data.usual) || []).map((text) =>
+      sceneItem(
+        text,
+        "Remove",
+        "Take this off the list, and keep it off",
+        { forget: text },
+        "Could not remove that"
+      )
+    )
+  );
+  usual.hidden = !(data && data.usual.length);
+
+  const ignored = (data && data.ignored) || [];
+  el("scene-ignored-box").hidden = !ignored.length;
+  el("scene-ignored").replaceChildren(
+    ...ignored.map((text) =>
+      sceneItem(
+        text,
+        "Allow",
+        "Let the next update put this back on the list if it is still there",
+        { restore: text },
+        "Could not change that"
+      )
+    )
+  );
+}
+
+function setupScene() {
+  el("scene-save").addEventListener("click", async () => {
+    const result = await sceneRequest(
+      { notes: el("scene-notes").value },
+      "Could not save the notes"
+    );
+    if (result) el("scene-saved").textContent = "Saved. Used from the next clip.";
+  });
+  el("scene-notes").addEventListener("input", () => {
+    el("scene-saved").textContent = "";
+  });
+  el("scene-learn").addEventListener("click", async () => {
+    // Learning is a model call and can take a while; say so meanwhile.
+    if (scene.data) scene.data.learning = true;
+    renderScene();
+    await sceneRequest({ learn: true }, "Could not learn this camera");
+    if (scene.data) scene.data.learning = false;
+    renderScene();
+  });
+  confirmClick(el("scene-reset"), "Forget it all?", async () => {
+    await sceneRequest({ reset: true }, "Could not start over");
+    // confirmClick leaves the question showing; this button is not rebuilt.
+    const button = el("scene-reset");
+    button.classList.remove("armed");
+    button.textContent = "Start over";
+    renderScene();
+  });
 }
 
 // A destructive button asks twice: the first press turns it into the
@@ -2641,6 +3278,7 @@ function connect() {
       renderDaily();
       state.cameras = new Map(data.cameras.map((c) => [c.name, c]));
       state.model = data.model || null;
+      state.sceneMemory = Boolean(data.scene_memory);
       state.lastPoll = data.last_poll;
       state.pollSeconds = data.poll_seconds || 60;
       state.pageSize = data.page_size || state.pageSize;
@@ -3004,6 +3642,8 @@ function setupSettings() {
   setupNtfy();
   setupDaily();
   el("open-people").addEventListener("click", openPeople);
+  setupServerSettings();
+  setupScene();
   el("open-help").addEventListener("click", openHelp);
   el("report-bug").addEventListener("click", hideMenu);
   setupSignOut();

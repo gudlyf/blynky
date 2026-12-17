@@ -140,14 +140,17 @@ def _tokens(key, records):
 class Daily:
     """The summaries on disk, and whether new ones are being written."""
 
-    def __init__(self, locate=None):
+    def __init__(self, locate=None, scene=None):
         """Start empty; call load() before serving.
 
         `locate` returns {camera slug: location name} for the cameras Blink
         reports now, under every slug their captures may be filed under.
+        `scene` takes (slug, name) pairs and returns what scene memory has to
+        say about those cameras, "" for nothing.
         """
         self._entries = {}
         self._locate = locate or dict
+        self._scene = scene or (lambda cameras: "")
         self.enabled = config.DAILY_SUMMARIES
         # Whether the summary written each night is also pushed to ntfy.
         self.notify = config.NTFY_DAILY
@@ -510,12 +513,14 @@ class Daily:
                 else f"Every camera: {', '.join(cameras)}"
             )
         where = self.zone_name(slug)
+        covered = sorted({(record["slug"], record["camera"]) for record in described})
         summary = await vision.summarize_day(
             session,
             camera,
             date.fromisoformat(day),
             lines_for(described, cameras=group is not None, where=zone(where)),
             group=group,
+            scene=self._scene(covered),
         )
         if not summary:
             return None
@@ -536,7 +541,7 @@ class Daily:
             "described": len(described),
             "clips": len(records),
             "at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
-            "model": config.VISION_MODEL,
+            "model": vision.last_model(),
         }
         try:
             await asyncio.to_thread(

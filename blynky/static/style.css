@@ -1247,6 +1247,53 @@ span.toast-thumb { display: grid; place-items: center; color: var(--muted); }
 .ref button .icon { width: 13px; height: 13px; }
 .ref button.armed { background: var(--danger); }
 
+/* ---- scene memory ---- */
+
+.sheet textarea {
+  width: 100%;
+  padding: 10px 12px;
+  margin-bottom: 10px;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
+  line-height: 1.45;
+  resize: vertical;
+}
+.sheet textarea:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 25%, transparent);
+}
+.sheet .sheet-actions { align-items: center; }
+.scene-heading { margin: 20px 0 4px; font-size: 14px; }
+.scene-note { margin: 0 auto 0 0; font-size: 12.5px; color: var(--muted); }
+p.scene-note { margin: 0 0 10px; }
+.scene-items { list-style: none; margin: 0 0 14px; padding: 0; display: flex; flex-wrap: wrap; gap: 6px; }
+.scene-items li {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 6px 4px 10px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--panel-2);
+  font-size: 13px;
+}
+.scene-items button {
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+  padding: 2px 4px;
+  border-radius: 999px;
+}
+.scene-items button:hover { color: var(--text); }
+.viewer-scene { margin: 0; display: flex; justify-content: center; flex: none; padding-top: 6px; }
+
 /* ---- library ---- */
 
 .library { padding: 16px var(--gutter) 60px; }
@@ -1643,3 +1690,80 @@ span.toast-thumb { display: grid; place-items: center; color: var(--muted); }
   .viewer-nav { width: 36px; height: 52px; }
   .who-tag { margin-left: 0; }
 }
+
+/* ---- server settings ---- */
+
+.ss-group {
+  margin: 0 0 18px;
+  padding: 12px 14px 4px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+}
+.ss-group legend { padding: 0 6px; font-size: 13px; font-weight: 600; }
+.ss-row { margin-bottom: 14px; }
+.ss-row[hidden] { display: none; }
+.ss-head { display: flex; align-items: baseline; gap: 8px; margin-bottom: 5px; }
+.sheet .ss-head label { margin: 0; flex: 1; min-width: 0; }
+.ss-head code { font-size: 11px; color: var(--muted); opacity: .75; }
+.ss-source { font-size: 11px; color: var(--muted); white-space: nowrap; }
+.ss-source.settings { color: var(--accent); }
+.ss-reset {
+  border: 0;
+  background: none;
+  padding: 0;
+  font-size: 11px;
+  color: var(--muted);
+  text-decoration: underline;
+  cursor: pointer;
+}
+.ss-reset.armed { color: var(--danger); }
+.sheet .ss-row input,
+.sheet .ss-row select {
+  width: 100%;
+  margin: 0;
+  padding: 8px 10px;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
+}
+.sheet .ss-row input:focus,
+.sheet .ss-row select:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 25%, transparent);
+}
+.sheet .ss-row :disabled { opacity: .6; }
+.ss-help { margin: 5px 0 0; font-size: 12px; line-height: 1.45; color: var(--muted); }
+.ss-footer {
+  position: sticky;
+  bottom: 0;
+  margin: 0 -22px -22px;
+  padding: 12px 22px 16px;
+  background: var(--panel);
+  border-top: 1px solid var(--line);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.ss-status { margin: 0 auto 0 0; font-size: 12.5px; color: var(--muted); }
+.ss-status.error { color: var(--danger); }
+.ss-providers { display: grid; gap: 10px; margin-top: 8px; }
+.ss-provider {
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--panel-2) 50%, transparent);
+}
+.ss-phead { display: flex; align-items: center; gap: 6px; margin-bottom: 8px; }
+.ss-phead strong { font-size: 12.5px; margin-right: auto; }
+.sheet .ss-phead select { width: auto; padding: 5px 8px; font-size: 13px; }
+.ss-pbtn { min-width: 30px; min-height: 28px; padding: 2px 8px; }
+.ss-pfields { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 10px; }
+.ss-pfield span { display: block; font-size: 11.5px; color: var(--muted); margin-bottom: 3px; }
+.sheet .ss-row .ss-pfield input,
+.sheet .ss-row .ss-pfield select { padding: 6px 9px; font-size: 13px; }
+.ss-pfield .ss-reset { margin-top: 3px; }
+@media (max-width: 560px) { .ss-pfields { grid-template-columns: 1fr; } }
