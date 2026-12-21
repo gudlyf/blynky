@@ -247,7 +247,12 @@ Starred captures are exempt from [retention](#retention).
 The JSON sidecars are what make the archive survive a restart. Each one records
 the capture's real timestamp, camera and description alongside its media, so
 the whole index can be rebuilt by walking the directory; the app does exactly
-that at startup. Media saved before sidecars existed is still picked up, with
+that at startup. Opening thousands of small files is slow on some disks, so
+their text is also kept in `DATA_DIR/.library-index.json`, and a start only
+opens the sidecars that are new or changed. It is only a cache: delete it and
+the next start rebuilds it. The first start without one can take a few minutes
+on a big archive. The page is up meanwhile, showing "starting up", and the
+library fills in and the cameras connect once the archive has been read. Media saved before sidecars existed is still picked up, with
 the timestamp read back out of the filename and the description out of the
 `.txt` — the only thing lost is the timezone offset's sign, and Blink reports
 UTC.
