@@ -71,7 +71,7 @@ COPY scripts ./scripts
 RUN uv sync --frozen --no-dev
 
 
-FROM python:3.13-slim-bookworm@sha256:f0fa218d5b06f9b9235024fa061cde2cb141f726de52134471053d2d9b5324a3
+FROM python:3.13-slim-bookworm@sha256:e7eb637a371cde6969075753238611dfda78dc9eeea4b5790708ebf4f1addee7
 
 # ffmpeg samples frames out of each clip; without it the app silently falls
 # back to the single snapshot, which is a much worse description.
