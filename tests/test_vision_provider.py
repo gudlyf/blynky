@@ -88,16 +88,17 @@ def test_resolve_vision_provider_ollama_pause_precedence(monkeypatch):
     assert config.VISION_PAUSE == 1.5
 
 
-def test_resolve_vision_provider_gemini(monkeypatch):
-    _reload_config(
-        monkeypatch,
-        {
-            "VISION_PROVIDER": "gemini",
-            "GEMINI_API_KEY": "gem-secret",
-            "GEMINI_PAUSE": "3.0",
-            "PROVIDER_PAUSE": "1.0",
-        },
-    )
+def test_resolve_vision_provider_gemini(monkeypatch, caplog):
+    with caplog.at_level("WARNING", logger="blynky.providers"):
+        _reload_config(
+            monkeypatch,
+            {
+                "VISION_PROVIDER": "gemini",
+                "GEMINI_API_KEY": "gem-secret",
+                "GEMINI_PAUSE": "3.0",
+                "PROVIDER_PAUSE": "1.0",
+            },
+        )
     assert _resolved() == {
         "provider": "gemini",
         "url": "https://generativelanguage.googleapis.com/v1beta/openai",
@@ -105,6 +106,27 @@ def test_resolve_vision_provider_gemini(monkeypatch):
         "api_key": "gem-secret",
         "pause": 3.0,
     }
+    assert any(
+        "deprecated" in record.message and "openai-compatible" in record.message
+        for record in caplog.records
+    )
+
+
+def test_vision_providers_gemini_warns_deprecated(monkeypatch, caplog):
+    with caplog.at_level("WARNING", logger="blynky.providers"):
+        _reload_config(
+            monkeypatch,
+            {
+                "VISION_PROVIDERS": json.dumps(
+                    [{"provider": "gemini", "api_key": "gem-secret"}]
+                ),
+            },
+        )
+    assert config.VISION_PROVIDERS[0]["provider"] == "gemini"
+    assert any(
+        "deprecated" in record.message and "openai-compatible" in record.message
+        for record in caplog.records
+    )
 
 
 def test_resolve_vision_provider_gemini_requires_api_key(monkeypatch):

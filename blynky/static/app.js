@@ -2029,7 +2029,7 @@ function renderProviders() {
     for (const name of kinds) {
       const option = document.createElement("option");
       option.value = name;
-      option.textContent = name;
+      option.textContent = name === "gemini" ? "gemini (deprecated)" : name;
       kind.append(option);
     }
     kind.value = item.provider;
@@ -2110,7 +2110,15 @@ function renderProviders() {
     // Testing changes nothing, so it is allowed even when settings are read-only.
     test.disabled = Boolean(item.testing);
     foot.append(stat, test);
-    card.append(head, fields, providerTasks(item, data.providers.tasks || []), foot);
+    card.append(head);
+    if (item.provider === "gemini") {
+      const dep = document.createElement("p");
+      dep.className = "ss-pstatus warn";
+      dep.textContent =
+        "Deprecated: use openai-compatible with https://generativelanguage.googleapis.com/v1beta/openai instead.";
+      card.append(dep);
+    }
+    card.append(fields, providerTasks(item, data.providers.tasks || []), foot);
     if (item.testResult) {
       const result = document.createElement("p");
       result.className = `ss-ptest ${item.testResult.ok ? "ok" : "error"}`;

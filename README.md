@@ -138,17 +138,17 @@ Most of them can also be changed in the browser, under **Server settings…** in
 | `VISION_PROVIDERS` | unset | Several vision providers as JSON, first choice first; when one fails the next is asked. Each entry has `provider`, and optionally `url`, `model`, `api_key`, `pause`, `reasoning` (`none`, `low`, `medium`, `high`) and `tasks` (any of `describe`, `identify`, `summarize`, `scenes`). Replaces the single-provider settings below. See [`.env.example`](.env.example) |
 | `VISION_FAILOVER_COOLDOWN` | `300` | Seconds a failed provider is skipped while a later one answers |
 | `VISION_CONNECT_TIMEOUT` | `10` | Seconds to wait for a provider to accept a connection before moving on |
-| `VISION_PROVIDER` | `ollama` | Vision provider, when there is only one: `ollama`, `gemini`, or `openai-compatible` |
+| `VISION_PROVIDER` | `ollama` | Vision provider, when there is only one: `ollama`, `openai-compatible`, or `gemini` (deprecated; use `openai-compatible`) |
 | `OLLAMA_URL` | `http://localhost:11434/v1` | OpenAI-compatible Ollama endpoint |
 | `OLLAMA_MODEL` | `gemma4:e4b` | Vision model for Ollama; any vision-capable model works. A `:cloud` model sends the frames to Ollama's servers. See [Choosing a model](docs/guide.md#choosing-a-model) |
 | `PROVIDER_PAUSE` | `0` | Minimum seconds between requests to vision provider |
 | `OPENAI_COMPAT_URL` | unset | OpenAI-compatible base URL (required when `VISION_PROVIDER` is `openai-compatible`) |
 | `OPENAI_COMPAT_MODEL` | unset | Vision model name (required when `VISION_PROVIDER` is `openai-compatible`) |
 | `OPENAI_COMPAT_API_KEY` | unset | Bearer API key for `openai-compatible` providers (optional for unauthenticated local servers) |
-| `GEMINI_API_KEY` | unset | Google Gemini API key |
-| `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Gemini model name |
-| `GEMINI_URL` | `https://generativelanguage.googleapis.com/v1beta/openai` | Gemini OpenAI-compatible base URL |
-| `GEMINI_PAUSE` | unset | Overrides `PROVIDER_PAUSE` when `VISION_PROVIDER` is `gemini` (e.g. `4.5` to avoid RPM rate limits) |
+| `GEMINI_API_KEY` | unset | Google Gemini API key (deprecated with `VISION_PROVIDER=gemini`; use `OPENAI_COMPAT_API_KEY`) |
+| `GEMINI_MODEL` | `gemini-3.5-flash-lite` | Gemini model name (deprecated; use `OPENAI_COMPAT_MODEL`) |
+| `GEMINI_URL` | `https://generativelanguage.googleapis.com/v1beta/openai` | Gemini OpenAI-compatible base URL (deprecated; use `OPENAI_COMPAT_URL`) |
+| `GEMINI_PAUSE` | unset | Overrides `PROVIDER_PAUSE` when `VISION_PROVIDER` is `gemini` (deprecated; use `PROVIDER_PAUSE` or per-provider `pause`) |
 | `HOST` / `PORT` | `127.0.0.1` / `8080` | Where the UI listens |
 | `AUTH_USER` / `AUTH_PASSWORD` | unset | Turn on a login for the UI: one username and a password of at least 8 characters, separate from Blink's. Off unless both are set. See [Signing in](docs/guide.md#signing-in) |
 | `AUTH_SESSION_DAYS` | `365` | How long a browser stays signed in, renewed while in use |
