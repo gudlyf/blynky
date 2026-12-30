@@ -60,6 +60,30 @@ async def test_subscribe_rejects_invalid():
         await webpush.subscribe(
             {"endpoint": "https://example.com", "keys": {"auth": "a"}}
         )
+    with pytest.raises(ValueError):
+        await webpush.subscribe(
+            {
+                "endpoint": "https://evil.example/push/123",
+                "keys": {"p256dh": "pub", "auth": "sec"},
+            }
+        )
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "https://fcm.googleapis.com/fcm/send/abc",
+        "https://updates.push.services.mozilla.com/wpush/v2/abc",
+        "https://web.push.apple.com/abc",
+        "https://wns2-bl2p.notify.windows.com/w/?token=abc",
+        "https://foo.push.apple.com/abc",
+    ],
+)
+async def test_subscribe_allows_known_push_services(endpoint):
+    await webpush.subscribe(
+        {"endpoint": endpoint, "keys": {"p256dh": "pub", "auth": "sec"}}
+    )
+    assert len(webpush.subscriptions()) == 1
 
 
 async def test_send_prunes_expired_subscription(monkeypatch):
@@ -103,6 +127,7 @@ async def test_notify_sends_webpush_without_ntfy(monkeypatch):
     assert '"url": "/#/event/evt-1"' in seen[0]["data"]
     assert '"silent": false' in seen[0]["data"]
     assert seen[0]["headers"] == {"Urgency": "high"}
+    assert seen[0]["timeout"] == config.NTFY_TIMEOUT
 
 
 async def test_notify_known_person_uses_low_urgency_and_silent(monkeypatch):
@@ -131,6 +156,7 @@ async def test_notify_known_person_uses_low_urgency_and_silent(monkeypatch):
     assert len(seen) == 1
     assert '"silent": true' in seen[0]["data"]
     assert seen[0]["headers"] == {"Urgency": "low"}
+    assert seen[0]["timeout"] == config.NTFY_TIMEOUT
 
 
 async def test_push_endpoints_gate_on_vapid(client, monkeypatch):

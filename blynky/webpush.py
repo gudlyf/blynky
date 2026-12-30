@@ -8,6 +8,7 @@ this module only tracks subscriptions and delivers payloads.
 import asyncio
 import json
 import logging
+from urllib.parse import urlparse
 
 from pywebpush import WebPushException, webpush
 
@@ -29,12 +30,35 @@ def subscriptions():
     return list(_subscriptions)
 
 
+_ALLOWED_PUSH_HOSTS = (
+    "fcm.googleapis.com",
+    "updates.push.services.mozilla.com",
+    "web.push.apple.com",
+)
+_ALLOWED_PUSH_SUFFIXES = (
+    ".notify.windows.com",
+    ".push.apple.com",
+)
+
+
+def _allowed_endpoint(endpoint):
+    """Return True when endpoint is an HTTPS URL on a known browser push service."""
+    try:
+        parsed = urlparse(endpoint)
+    except ValueError:
+        return False
+    host = (parsed.hostname or "").lower().rstrip(".")
+    if parsed.scheme != "https" or not host:
+        return False
+    return host in _ALLOWED_PUSH_HOSTS or host.endswith(_ALLOWED_PUSH_SUFFIXES)
+
+
 def _valid(sub):
     if not isinstance(sub, dict):
         return False
     endpoint = sub.get("endpoint")
     keys = sub.get("keys")
-    if not isinstance(endpoint, str) or not endpoint.startswith("https://"):
+    if not isinstance(endpoint, str) or not _allowed_endpoint(endpoint):
         return False
     if not isinstance(keys, dict):
         return False
@@ -133,6 +157,7 @@ def _send_one(sub, data, urgency):
             vapid_claims=claims,
             headers={"Urgency": urgency},
             ttl=300,
+            timeout=config.NTFY_TIMEOUT,
         )
         return "ok"
     except WebPushException as error:
