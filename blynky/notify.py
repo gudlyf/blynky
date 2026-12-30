@@ -389,22 +389,22 @@ async def send(session, event, image=None, system=None, zone=None):
         # hundred-pixel figure, and saying so keeps a wrong guess honest.
         summary = f"Looks like {', '.join(known)}. {summary}"
 
+    # A stranger at the door is the alert worth having; someone who lives
+    # here is a note. Anyone unrecognised keeps the louder priority, which
+    # includes the case where identification was never asked for.
+    priority = config.NTFY_KNOWN_PRIORITY if known else config.NTFY_PRIORITY
+
     _last_sent[event["camera"]] = time.monotonic()
     sent_any = False
     attempted = False
 
     if config.NTFY_URL:
         attempted = True
-        # A stranger at the door is the alert worth having; someone who lives
-        # here is a note. Anyone unrecognised keeps the louder priority, which
-        # includes the case where identification was never asked for.
         headers = {
             **_auth(),
             "Title": _header(event["camera"]),
             "Tags": _all_tags(event, subjects, known),
-            "Priority": str(
-                config.NTFY_KNOWN_PRIORITY if known else config.NTFY_PRIORITY
-            ),
+            "Priority": str(priority),
         }
         click = _click(event)
         if click:
@@ -442,14 +442,16 @@ async def send(session, event, image=None, system=None, zone=None):
     if webpush.configured() and webpush.subscriptions():
         attempted = True
         event_id = event.get("id") or ""
+        urgency = "low" if priority <= 2 else ("high" if priority >= 4 else "normal")
         payload = {
             "title": event["camera"],
             "body": summary,
             "tag": event_id or event.get("prefix") or "",
             "url": f"/#/event/{quote(event_id, safe='')}" if event_id else "/",
             "icon": event.get("image") or "/static/icon-192.png",
+            "silent": priority <= 2,
         }
-        if await webpush.send(payload):
+        if await webpush.send(payload, urgency=urgency):
             sent_any = True
 
     if sent_any:

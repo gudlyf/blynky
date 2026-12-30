@@ -101,6 +101,36 @@ async def test_notify_sends_webpush_without_ntfy(monkeypatch):
     assert len(seen) == 1
     assert '"title": "Porch"' in seen[0]["data"]
     assert '"url": "/#/event/evt-1"' in seen[0]["data"]
+    assert '"silent": false' in seen[0]["data"]
+    assert seen[0]["headers"] == {"Urgency": "high"}
+
+
+async def test_notify_known_person_uses_low_urgency_and_silent(monkeypatch):
+    monkeypatch.setattr(config, "VAPID_PUBLIC_KEY", "pub")
+    monkeypatch.setattr(config, "VAPID_PRIVATE_KEY", "priv")
+    monkeypatch.setattr(config, "NTFY_SUBJECTS", ("person",))
+    monkeypatch.setattr(config, "NTFY_KNOWN_PRIORITY", 2)
+    monkeypatch.setattr(config, "NTFY_SKIP_KNOWN", False)
+    monkeypatch.setattr(config, "NTFY_COOLDOWN", 0)
+    monkeypatch.setattr(config, "NTFY_INCIDENT_GAP", 0)
+    await webpush.subscribe(SAMPLE_SUB)
+
+    seen = []
+    monkeypatch.setattr(webpush, "webpush", lambda **kw: seen.append(kw))
+
+    event = {
+        "id": "evt-2",
+        "camera": "Porch",
+        "prefix": "clip",
+        "subjects": ["person"],
+        "who": ["Sam"],
+        "summary": "Walking to the door.",
+    }
+    ok = await notify.send(None, event)
+    assert ok is True
+    assert len(seen) == 1
+    assert '"silent": true' in seen[0]["data"]
+    assert seen[0]["headers"] == {"Urgency": "low"}
 
 
 async def test_push_endpoints_gate_on_vapid(client, monkeypatch):

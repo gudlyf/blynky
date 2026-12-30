@@ -122,7 +122,7 @@ async def unsubscribe(endpoint):
     return True
 
 
-def _send_one(sub, data):
+def _send_one(sub, data, urgency):
     """Deliver one Web Push message synchronously. Returns 'ok', 'gone' or 'error'."""
     claims = {"sub": config.VAPID_SUBJECT or "mailto:noreply@localhost"}
     try:
@@ -131,6 +131,7 @@ def _send_one(sub, data):
             data=data,
             vapid_private_key=config.VAPID_PRIVATE_KEY,
             vapid_claims=claims,
+            headers={"Urgency": urgency},
             ttl=300,
         )
         return "ok"
@@ -145,14 +146,14 @@ def _send_one(sub, data):
         return "error"
 
 
-async def send(payload):
+async def send(payload, urgency="normal"):
     """Push `payload` dict to every subscribed browser. Returns number accepted."""
     if not configured() or not _subscriptions:
         return 0
     data = json.dumps(payload)
     targets = list(_subscriptions)
     results = await asyncio.gather(
-        *(asyncio.to_thread(_send_one, sub, data) for sub in targets)
+        *(asyncio.to_thread(_send_one, sub, data, urgency) for sub in targets)
     )
     gone = {
         sub["endpoint"]

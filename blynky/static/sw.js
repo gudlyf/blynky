@@ -13,6 +13,7 @@ self.addEventListener("push", (event) => {
     body: data.body || "Motion detected.",
     tag: data.tag || undefined,
     icon: data.icon || "/static/icon-192.png",
+    silent: Boolean(data.silent),
     data: { url: data.url || "/" },
   };
   event.waitUntil(self.registration.showNotification(title, options));
