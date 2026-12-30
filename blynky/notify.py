@@ -17,7 +17,7 @@ from urllib.parse import quote
 from aiohttp import ClientTimeout
 from slugify import slugify
 
-from . import config, rules
+from . import config, rules, webpush
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -49,13 +49,21 @@ def _paused():
     return True
 
 
+def configured():
+    """Return whether any push transport (ntfy or Web Push) is configured."""
+    return bool(config.NTFY_URL or webpush.configured())
+
+
 def status():
     """Return the pause state the settings menu shows."""
     paused = _paused()
     timed = paused and _paused_until != _FOREVER
     return {
-        # Without a topic there is nothing to pause, and the menu says nothing.
-        "configured": bool(config.NTFY_URL),
+        # Without a topic or VAPID keys there is nothing to pause, and the menu
+        # says nothing.
+        "configured": configured(),
+        "ntfy": bool(config.NTFY_URL),
+        "webpush": webpush.configured(),
         "paused": paused,
         "until": _stamp(_paused_until) if timed else None,
     }
@@ -300,8 +308,8 @@ def _incident(site, event, now):
 
 def should_send(event, system=None, zone=None):
     """Say whether this event is one to push. Returns (bool, reason)."""
-    if not config.NTFY_URL:
-        return False, "no ntfy topic"
+    if not configured():
+        return False, "no push target"
     if _paused():
         _LOGGER.debug("ntfy: paused, staying quiet about %s", event["camera"])
         return False, "paused"
@@ -356,7 +364,7 @@ def _remember(event, system, now):
 
 
 async def send(session, event, image=None, system=None, zone=None):
-    """Push one event to ntfy. Returns True if it was accepted.
+    """Push one event to ntfy and/or subscribed browsers. Returns True if accepted.
 
     `system` is the Blink system the camera is on, for topic_url() and for
     grouping activity into incidents; `zone` is that system's time zone, for
@@ -364,7 +372,7 @@ async def send(session, event, image=None, system=None, zone=None):
     """
     ok, why = should_send(event, system, zone)
     if not ok:
-        if config.NTFY_URL:
+        if configured():
             _counts["skipped"] += 1
             # The everyday reasons stay out of the log; what a rule or an
             # incident held back is worth seeing, or they look broken.
@@ -375,54 +383,78 @@ async def send(session, event, image=None, system=None, zone=None):
 
     subjects = event.get("subjects") or []
     known = event.get("who") or []
-    # A stranger at the door is the alert worth having; someone who lives here
-    # is a note. Anyone unrecognised keeps the louder priority, which includes
-    # the case where identification was never asked for.
-    headers = {
-        **_auth(),
-        "Title": _header(event["camera"]),
-        "Tags": _all_tags(event, subjects, known),
-        "Priority": str(config.NTFY_KNOWN_PRIORITY if known else config.NTFY_PRIORITY),
-    }
-    click = _click(event)
-    if click:
-        # What opens when the notification is tapped.
-        headers["Click"] = click
     summary = event.get("summary") or "Motion detected."
     if known:
         # Hedged on purpose. The model is matching build and clothing on a
         # hundred-pixel figure, and saying so keeps a wrong guess honest.
         summary = f"Looks like {', '.join(known)}. {summary}"
 
-    # An attachment has to travel as the request body, which leaves the text
-    # to the Message header. Without an image the body is the text itself.
-    if image:
-        headers["Message"] = _header(summary)
-        headers["Filename"] = f"{event['prefix']}.jpg"
-        body = image
-    else:
-        body = summary.encode("utf-8")
-
     _last_sent[event["camera"]] = time.monotonic()
-    try:
-        response = await session.post(
-            topic_url(system),
-            data=body,
-            headers=headers,
-            timeout=ClientTimeout(total=config.NTFY_TIMEOUT),
-        )
-        text = await response.text()
-        if response.status >= 400:
-            _LOGGER.error("ntfy returned %s: %s", response.status, text[:200])
-            _counts["failed"] += 1
-            return False
-    except asyncio.CancelledError:
-        raise
-    except Exception as error:  # noqa: BLE001 - a missed alert is not fatal
-        _LOGGER.error("ntfy request failed: %s", error)
-        _counts["failed"] += 1
-        return False
+    sent_any = False
+    attempted = False
 
-    _counts["sent"] += 1
-    _LOGGER.info("ntfy: %s - %s", event["camera"], summary[:80])
-    return True
+    if config.NTFY_URL:
+        attempted = True
+        # A stranger at the door is the alert worth having; someone who lives
+        # here is a note. Anyone unrecognised keeps the louder priority, which
+        # includes the case where identification was never asked for.
+        headers = {
+            **_auth(),
+            "Title": _header(event["camera"]),
+            "Tags": _all_tags(event, subjects, known),
+            "Priority": str(
+                config.NTFY_KNOWN_PRIORITY if known else config.NTFY_PRIORITY
+            ),
+        }
+        click = _click(event)
+        if click:
+            # What opens when the notification is tapped.
+            headers["Click"] = click
+
+        # An attachment has to travel as the request body, which leaves the
+        # text to the Message header. Without an image the body is the text
+        # itself.
+        if image:
+            headers["Message"] = _header(summary)
+            headers["Filename"] = f"{event['prefix']}.jpg"
+            body = image
+        else:
+            body = summary.encode("utf-8")
+
+        try:
+            response = await session.post(
+                topic_url(system),
+                data=body,
+                headers=headers,
+                timeout=ClientTimeout(total=config.NTFY_TIMEOUT),
+            )
+            text = await response.text()
+            if response.status >= 400:
+                _LOGGER.error("ntfy returned %s: %s", response.status, text[:200])
+            else:
+                sent_any = True
+                _LOGGER.info("ntfy: %s - %s", event["camera"], summary[:80])
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:  # noqa: BLE001 - a missed alert is not fatal
+            _LOGGER.error("ntfy request failed: %s", error)
+
+    if webpush.configured() and webpush.subscriptions():
+        attempted = True
+        event_id = event.get("id") or ""
+        payload = {
+            "title": event["camera"],
+            "body": summary,
+            "tag": event_id or event.get("prefix") or "",
+            "url": f"/#/event/{quote(event_id, safe='')}" if event_id else "/",
+            "icon": event.get("image") or "/static/icon-192.png",
+        }
+        if await webpush.send(payload):
+            sent_any = True
+
+    if sent_any:
+        _counts["sent"] += 1
+        return True
+    if attempted:
+        _counts["failed"] += 1
+    return False

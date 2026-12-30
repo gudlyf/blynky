@@ -31,6 +31,7 @@ from . import (
     scenes,
     vision,
     webhook,
+    webpush,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -275,6 +276,7 @@ class Monitor:
         if config.SCENE_MEMORY:
             await self.scenes.load()
         await notify.load()
+        await webpush.load()
         await rules.load()
         await email.load()
         await self.daily.load()

@@ -285,6 +285,13 @@ SCENE_LEARN_PROMPT = (
 # machine until a topic is named.
 NTFY_URL = os.environ.get("NTFY_URL", "").strip()
 
+# Optional Web Push (VAPID) keys for pushing directly to browsers/PWAs (for
+# example an installed Android app) without ntfy. Empty means disabled.
+VAPID_PUBLIC_KEY = os.environ.get("VAPID_PUBLIC_KEY", "").strip()
+VAPID_PRIVATE_KEY = os.environ.get("VAPID_PRIVATE_KEY", "").strip()
+VAPID_SUBJECT = os.environ.get("VAPID_SUBJECT", "").strip()
+WEBPUSH_STATE = DATA_DIR / "webpush.json"
+
 # Where this server is reached from a phone, such as https://blynky.home.lan
 # or http://192.168.1.20:8080. Set, tapping a notification opens the capture it
 # is about. Without AUTH_USER Blynky has no login, so this should be an address

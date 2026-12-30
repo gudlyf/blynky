@@ -332,6 +332,24 @@ GROUPS = [
                 "notification opens the capture. A LAN, VPN or tailnet "
                 "address only.",
             },
+            {
+                "key": "VAPID_PUBLIC_KEY",
+                "label": "Web Push VAPID public key",
+                "kind": "text",
+                "help": "Optional. Set with the private key to enable "
+                "direct browser/PWA push notifications.",
+            },
+            {
+                "key": "VAPID_PRIVATE_KEY",
+                "label": "Web Push VAPID private key",
+                "kind": "secret",
+            },
+            {
+                "key": "VAPID_SUBJECT",
+                "label": "Web Push VAPID subject",
+                "kind": "text",
+                "help": "Optional contact URI such as mailto:you@example.com.",
+            },
         ],
     ),
     (
