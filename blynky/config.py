@@ -52,6 +52,9 @@ LATEST_DIR = DATA_DIR / "latest"
 # Every still the refresh button produces is kept here. LATEST_DIR only
 # ever holds the current picture, so without this the older ones are lost.
 STILL_DIR = DATA_DIR / "stills"
+# The text of every sidecar in one file, so a restart need not open them all.
+# Only a cache: it is checked against the files, and can be deleted any time.
+LIBRARY_INDEX = DATA_DIR / ".library-index.json"
 
 # blinkpy's README warns that calls faster than 60s can overwhelm Blink's
 # servers, so this is floored rather than merely defaulted.

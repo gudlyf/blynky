@@ -3859,7 +3859,8 @@ function connect() {
       lib.stale = true;
       // An open library is not refetched on reconnect, but its day headings
       // and date picker move with the zone.
-      if (rezoned && lib.open) {
+      // It also has everything to show once the server has read the archive.
+      if ((rezoned || state.status === "starting") && lib.open) {
         reloadLibrary();
         loadStats();
       }
@@ -3872,7 +3873,8 @@ function connect() {
       if (data.status === "watching") {
         setStatus(`${data.cameras.length} cameras`, "live");
       }
-      if (route.pending) {
+      // A link waits for a server still starting up: it knows no captures yet.
+      if (route.pending && data.status !== "starting") {
         const pending = route.pending;
         route.pending = null;
         applyRoute(pending, history.state);
@@ -4792,6 +4794,10 @@ function applyStatus(status, message) {
 
   if (status === "watching") {
     overlay.hidden = true;
+    return;
+  }
+  if (status === "starting") {
+    setStatus("starting up", "");
     return;
   }
   if (status === "needs-credentials" || status === "awaiting-2fa") {

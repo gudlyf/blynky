@@ -1,6 +1,7 @@
-"""Entry point: log in, start polling, serve the UI."""
+"""Entry point: serve the UI, log in, start polling."""
 
 import asyncio
+import contextlib
 import logging
 from pathlib import Path
 
@@ -20,15 +21,32 @@ logging.getLogger("blinkpy").setLevel(logging.WARNING)
 _LOGGER = logging.getLogger("blynky")
 
 
+async def _bootstrap(monitor):
+    # Try the cached token. If it is missing or stale the server stays up and
+    # the browser collects credentials instead.
+    if not await monitor.bootstrap():
+        _LOGGER.info("not authenticated - sign in from the browser")
+
+
+async def _until_restart(startup, restart):
+    """Wait for a restart to be asked for, or for start-up to fail."""
+    asked = asyncio.create_task(restart.wait())
+    try:
+        await asyncio.wait({startup, asked}, return_when=asyncio.FIRST_COMPLETED)
+        if startup.done():
+            # Raises what went wrong, if anything did: better to exit, and be
+            # started again, than to serve a page that never gets anywhere.
+            startup.result()
+        await asked
+    finally:
+        asked.cancel()
+
+
 async def main():
-    """Connect to Blink, then serve until interrupted."""
+    """Serve until interrupted, connecting to Blink once the server is up."""
     async with ClientSession() as session:
         monitor = Monitor(session)
-        # Try the cached token. If it is missing or stale the server still
-        # comes up and the browser collects credentials instead.
-        if not await monitor.bootstrap():
-            _LOGGER.info("not authenticated - sign in at the URL below")
-
+        await monitor.prepare()
         app = create_app(monitor)
         runner = web.AppRunner(app)
         await runner.setup()
@@ -61,11 +79,19 @@ async def main():
                 "HOST=127.0.0.1 behind tailscale serve",
                 config.HOST,
             )
+        # After the port is open: indexing a big archive can take minutes, and
+        # until the port answers Docker calls the container unhealthy.
+        startup = asyncio.create_task(_bootstrap(monitor))
         try:
             # Runs until interrupted, or until the settings screen asks for a
             # restart.
-            await app["restart"].wait()
+            await _until_restart(startup, app["restart"])
         finally:
+            monitor.library.stop()
+            startup.cancel()
+            # A failure has already been raised above.
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await startup
             await monitor.stop()
             await runner.cleanup()
     return True
