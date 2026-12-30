@@ -558,6 +558,12 @@ returned 404` with Ollama's reason, that the model was not found.
 
 ## Using Gemini as an alternative model
 
+> [!WARNING]
+> The `gemini` provider type is **deprecated**. Use `openai-compatible` instead
+> with Gemini's OpenAI-compatible endpoint
+> (`https://generativelanguage.googleapis.com/v1beta/openai`). It continues to
+> work for now with a warning when selected.
+
 By default, Blynky uses a local vision model hosted on Ollama. If you prefer not
 to install, configure, or run Ollama on your machine—or want to run Blynky on
 low-power hardware without a dedicated GPU—Google Gemini can be used as an
@@ -643,7 +649,8 @@ whole list replaces `VISION_PROVIDER` and its settings.
 VISION_PROVIDERS=[{"provider":"openai-compatible","url":"http://192.168.1.20:1234/v1","model":"qwen/qwen3.8-27b","reasoning":"none"},{"provider":"ollama","url":"http://192.168.1.30:11434/v1","model":"gemma4:e4b","tasks":["describe","identify"]}]
 ```
 
-Each entry takes `provider` (`ollama`, `gemini` or `openai-compatible`) and
+Each entry takes `provider` (`ollama`, `openai-compatible`, or `gemini` —
+deprecated, use `openai-compatible`) and
 optionally:
 
 - `url`, `model`, `api_key` and `pause`, as the single-provider settings above.

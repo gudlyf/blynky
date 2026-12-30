@@ -15,7 +15,10 @@ Nothing here imports config: config and settings both use this.
 """
 
 import json
+import logging
 import secrets
+
+_LOGGER = logging.getLogger(__name__)
 
 KINDS = ("ollama", "gemini", "openai-compatible")
 
@@ -101,6 +104,13 @@ def entry(raw, number, default_pause):
         raise ValueError(f"{where} ({kind}) needs a model.")
     if kind == "gemini" and not text["api_key"]:
         raise ValueError(f"{where} (gemini) needs an API key.")
+    if kind == "gemini":
+        _LOGGER.warning(
+            "%s: the 'gemini' vision provider is deprecated; use"
+            " 'openai-compatible' instead with url %s.",
+            where,
+            DEFAULTS["gemini"]["url"],
+        )
     pause = _pause(raw.get("pause"), where)
     reasoning = raw.get("reasoning")
     if reasoning is not None and not isinstance(reasoning, str):
