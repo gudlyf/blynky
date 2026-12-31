@@ -897,6 +897,15 @@ hours, snooze, cooldown, incident grouping and known-people filtering as ntfy.
 (`<= 2` `low` and silent, `3` `normal`, `>= 4` `high`). The existing **Desktop
 alerts** toggle is unchanged.
 
+**On Android**, the default battery settings for Chrome (**Allow background
+usage** on, **Optimized**) are usually enough — leave them alone unless you
+actually see notifications being delayed until you open Chrome or the Blynky
+app. If that happens, confirm **Allow background usage** is on under
+**Settings → Apps → Chrome → App battery usage**; on devices that throttle
+background apps aggressively while idle, you can also try **Unrestricted**
+(tap the words **Allow background usage** on Android 14+, or **Battery →
+Unrestricted** on Samsung).
+
 ## Known people
 
 Open a capture in the library, and if it has a person in it the viewer asks
