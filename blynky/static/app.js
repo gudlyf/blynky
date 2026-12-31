@@ -2029,7 +2029,7 @@ function renderProviders() {
     for (const name of kinds) {
       const option = document.createElement("option");
       option.value = name;
-      option.textContent = name;
+      option.textContent = name === "gemini" ? "gemini (deprecated)" : name;
       kind.append(option);
     }
     kind.value = item.provider;
@@ -2110,7 +2110,15 @@ function renderProviders() {
     // Testing changes nothing, so it is allowed even when settings are read-only.
     test.disabled = Boolean(item.testing);
     foot.append(stat, test);
-    card.append(head, fields, providerTasks(item, data.providers.tasks || []), foot);
+    card.append(head);
+    if (item.provider === "gemini") {
+      const dep = document.createElement("p");
+      dep.className = "ss-pstatus warn";
+      dep.textContent =
+        "Deprecated: use openai-compatible with https://generativelanguage.googleapis.com/v1beta/openai instead.";
+      card.append(dep);
+    }
+    card.append(fields, providerTasks(item, data.providers.tasks || []), foot);
     if (item.testResult) {
       const result = document.createElement("p");
       result.className = `ss-ptest ${item.testResult.ok ? "ok" : "error"}`;
@@ -3851,7 +3859,8 @@ function connect() {
       lib.stale = true;
       // An open library is not refetched on reconnect, but its day headings
       // and date picker move with the zone.
-      if (rezoned && lib.open) {
+      // It also has everything to show once the server has read the archive.
+      if ((rezoned || state.status === "starting") && lib.open) {
         reloadLibrary();
         loadStats();
       }
@@ -3864,7 +3873,8 @@ function connect() {
       if (data.status === "watching") {
         setStatus(`${data.cameras.length} cameras`, "live");
       }
-      if (route.pending) {
+      // A link waits for a server still starting up: it knows no captures yet.
+      if (route.pending && data.status !== "starting") {
         const pending = route.pending;
         route.pending = null;
         applyRoute(pending, history.state);
@@ -4885,6 +4895,10 @@ function applyStatus(status, message) {
 
   if (status === "watching") {
     overlay.hidden = true;
+    return;
+  }
+  if (status === "starting") {
+    setStatus("starting up", "");
     return;
   }
   if (status === "needs-credentials" || status === "awaiting-2fa") {

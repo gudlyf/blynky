@@ -10,6 +10,11 @@ library view pages through.
 Sidecars are written alongside the media rather than into a single database so
 that the archive stays self-describing: a directory of files carries
 everything needed to rebuild the index, and losing the index costs nothing.
+
+Opening thousands of small files is slow on some disks, and slower through a
+container's bind mount, so their text is also kept in one cache file. Listing
+the folders is cheap, and says which sidecars changed since; only those are
+opened again.
 """
 
 import asyncio
@@ -17,6 +22,8 @@ import json
 import logging
 import os
 import re
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 
 from slugify import slugify
@@ -366,11 +373,112 @@ async def ensure_thumb(record):
     return True
 
 
-def _scan_camera_dir(directory, kind, names):
+class _Stopped(Exception):
+    """The scan was told to give up, because the app is shutting down."""
+
+
+class _TextCache:
+    """What each small text file in the archive says, kept in one file.
+
+    An entry counts only while the file's size and modification time are what
+    they were when it was read, so an edit made by anything is noticed.
+    """
+
+    _VERSION = 1
+    # Reads mostly wait on the disk. More than this was slower, not faster,
+    # through Docker's file sharing.
+    _WORKERS = 8
+    # New entries worth rewriting the file for before the scan is finished.
+    _SAVE_EVERY = 200
+
+    def __init__(self, path, stop):
+        self._path = path
+        self._stop = stop
+        self._old = self._read_index()
+        self._new = {}
+        # How many entries the file on disk holds, and how many it lacks.
+        self._saved = len(self._old)
+        self._unsaved = 0
+        self.opened = 0
+
+    def _read_index(self):
+        try:
+            stored = json.loads(self._path.read_text(encoding="utf-8"))
+            if stored["version"] != self._VERSION:
+                return {}
+            return {
+                key: (int(size), int(mtime), str(text))
+                for key, (size, mtime, text) in stored["files"].items()
+            }
+        except FileNotFoundError:
+            return {}
+        except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+            _LOGGER.warning("rebuilding unreadable %s: %s", self._path, error)
+            return {}
+
+    def fetch(self, files):
+        """Return {path: text} for [(path, stat)], opening only what changed.
+
+        A file that cannot be read is logged and left out.
+        """
+        texts, missing = {}, []
+        for path, stat in files:
+            key = path.relative_to(config.DATA_DIR).as_posix()
+            held = self._old.get(key)
+            if held and held[:2] == (stat.st_size, stat.st_mtime_ns):
+                self._new[key] = held
+                texts[path] = held[2]
+            else:
+                missing.append((key, path, stat))
+        if not missing:
+            return texts
+        with ThreadPoolExecutor(self._WORKERS) as pool:
+            read = list(pool.map(self._read, [path for _, path, _ in missing]))
+        for (key, path, stat), text in zip(missing, read, strict=True):
+            if text is not None:
+                self._new[key] = (stat.st_size, stat.st_mtime_ns, text)
+                texts[path] = text
+                self._unsaved += 1
+        self.opened += len(missing)
+        return texts
+
+    def _read(self, path):
+        if self._stop.is_set():
+            raise _Stopped
+        try:
+            return path.read_text(encoding="utf-8")
+        except (OSError, ValueError) as error:
+            _LOGGER.warning("ignoring unreadable %s: %s", path, error)
+            return None
+
+    def save(self, finished=False):
+        """Write the cache, if anything in it is new.
+
+        Part way through a scan, entries not reached yet are kept, so a first
+        start that is interrupted picks up where it left off. Once finished,
+        those left over belong to files that are gone.
+        """
+        files = self._new if finished else {**self._old, **self._new}
+        if finished:
+            if not self._unsaved and len(files) == self._saved:
+                return
+        elif self._unsaved < self._SAVE_EVERY:
+            return
+        payload = json.dumps({"version": self._VERSION, "files": files})
+        try:
+            # As private as the login token: descriptions of who was home.
+            write_atomic(self._path, payload, mode=0o600)
+            self._saved, self._unsaved = len(files), 0
+        except OSError as error:
+            _LOGGER.warning("could not write %s: %s", self._path, error)
+
+
+def _scan_camera_dir(directory, kind, names, cache):
     """Build records for one camera directory."""
     slug = directory.name
     # prefix -> {role: (filename, size)}
     groups = {}
+    sidecars, notes = {}, {}
     for entry in os.scandir(directory):
         if not entry.is_file():
             continue
@@ -390,31 +498,61 @@ def _scan_camera_dir(directory, kind, names):
         else:
             continue
         try:
-            size = entry.stat().st_size
+            stat = entry.stat()
         except OSError:
-            size = 0
-        groups.setdefault(prefix, {})[role] = (name, size)
+            continue
+        groups.setdefault(prefix, {})[role] = (name, stat.st_size)
+        if role == "sidecar":
+            sidecars[prefix] = (directory / name, stat)
+        elif role == "text":
+            notes[prefix] = (directory / name, stat)
+
+    texts = cache.fetch(sidecars.values())
+    stored = {
+        prefix: _parse_sidecar(path, texts[path])
+        for prefix, (path, _) in sidecars.items()
+        if path in texts
+    }
+    # The .txt only matters where the sidecar has no description.
+    wanted = {
+        prefix: found
+        for prefix, found in notes.items()
+        if stored.get(prefix, {}).get("summary") is None
+    }
+    texts = cache.fetch(wanted.values())
+    written = {prefix: texts.get(path) for prefix, (path, _) in wanted.items()}
 
     records = []
     for prefix, parts in groups.items():
-        record = _record_from_parts(kind, slug, prefix, parts, names)
+        record = _record_from_parts(
+            kind,
+            slug,
+            prefix,
+            parts,
+            names,
+            stored.get(prefix, {}),
+            written.get(prefix),
+        )
         if record:
             records.append(record)
     return records
 
 
-def _record_from_parts(kind, slug, prefix, parts, names):
-    """Turn one prefix's files into a record, or None if there is no media."""
-    sidecar = parts.get("sidecar")
-    stored = {}
-    if sidecar:
-        path = dir_for(kind, slug) / sidecar[0]
-        try:
-            stored = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError) as error:
-            _LOGGER.warning("ignoring unreadable sidecar %s: %s", path, error)
-            stored = {}
+def _parse_sidecar(path, text):
+    """Return what a sidecar says, or nothing if it is not one."""
+    try:
+        stored = json.loads(text)
+    except ValueError as error:
+        _LOGGER.warning("ignoring unreadable sidecar %s: %s", path, error)
+        return {}
+    return stored if isinstance(stored, dict) else {}
 
+
+def _record_from_parts(kind, slug, prefix, parts, names, stored, text):
+    """Turn one prefix's files into a record, or None if there is no media.
+
+    `stored` is what its sidecar says, and `text` its .txt, where needed.
+    """
     stamp = stored.get("stamp") or _stamp_from_prefix(prefix)
     if not stamp:
         # Not something this app wrote; leave it alone rather than guess.
@@ -428,11 +566,10 @@ def _record_from_parts(kind, slug, prefix, parts, names):
     )
     # A sidecar written before the file was renamed or moved should never win
     # over what is actually on disk, so media URLs are always re-derived.
-    frame, snapshot, clip, text = (
+    frame, snapshot, clip = (
         parts.get("frame"),
         parts.get("snapshot"),
         parts.get("clip"),
-        parts.get("text"),
     )
     still = frame or snapshot
     if still:
@@ -446,11 +583,8 @@ def _record_from_parts(kind, slug, prefix, parts, names):
         record["thumb"] = _media_url(record["kind"], slug, thumb[0])
 
     summary = stored.get("summary")
-    if summary is None and text:
-        try:
-            summary = (dir_for(kind, slug) / text[0]).read_text(encoding="utf-8")
-        except OSError:
-            summary = None
+    if summary is None:
+        summary = text
     record["summary"] = (summary or "").strip() or None
     record["state"] = stored.get("state") or (
         "described" if record["summary"] else "no-description"
@@ -503,10 +637,15 @@ class Library:
     """An in-memory index over the archive on disk."""
 
     def __init__(self):
-        """Start empty; call load() before serving."""
+        """Start empty; load() fills it in."""
         self._records = []
         self._by_id = {}
         self.loaded = False
+        self._stop = threading.Event()
+
+    def stop(self):
+        """Abandon a scan still running: its thread cannot be cancelled."""
+        self._stop.set()
 
     # -- building ---------------------------------------------------------
 
@@ -527,12 +666,17 @@ class Library:
 
     def _scan(self, names):
         records = []
+        cache = _TextCache(config.LIBRARY_INDEX, self._stop)
         for kind, root in ((MOTION, config.EVENT_DIR), (STILL, config.STILL_DIR)):
             if not root.is_dir():
                 continue
             for directory in sorted(root.iterdir()):
                 if directory.is_dir():
-                    records.extend(_scan_camera_dir(directory, kind, names))
+                    records.extend(_scan_camera_dir(directory, kind, names, cache))
+                    cache.save()
+        cache.save(finished=True)
+        if cache.opened:
+            _LOGGER.info("archive: read %d new or changed files", cache.opened)
         return records
 
     def _sort(self):

@@ -144,7 +144,7 @@ class Monitor:
     """Owns the Blink connection and the state the UI renders."""
 
     def __init__(self, session):
-        """Set up empty state; call bootstrap() before serving."""
+        """Set up empty state; call prepare() before serving, then bootstrap()."""
         self.session = session
         self.blink = None
         self.cameras = {}
@@ -266,11 +266,12 @@ class Monitor:
         # serving, so every interactive step goes through the browser.
         self.blink.auth = Auth(creds, no_prompt=True, session=self.session)
 
-    async def bootstrap(self):
-        """Try the cached token. Returns True if we came up authenticated."""
-        # Index the archive before anything else: _seed_from_archive needs it
-        # the moment a login lands, and it does not depend on Blink at all.
-        await self.library.load()
+    async def prepare(self):
+        """Load the small saved state, before anything is served.
+
+        A page could otherwise change a setting that is not loaded yet, and
+        save over the rest of what was in the file.
+        """
         await self.people.load()
         await self.names.load()
         if config.SCENE_MEMORY:
@@ -280,7 +281,27 @@ class Monitor:
         await rules.load()
         await email.load()
         await self.daily.load()
+
+    async def bootstrap(self):
+        """Index the archive, then try the cached token.
+
+        Runs with the server already up, since a big archive on a slow disk
+        can take minutes the first time. The status stays "starting" until it
+        is done, which refuses sign-ins and anything else that needs Blink.
+        Returns True if we came up authenticated.
+        """
+        # Before Blink: _seed_from_archive needs the index the moment a login
+        # lands, or clips already saved would be fetched and described again.
+        await self.library.load()
         self.start_thumbnails()
+        authenticated = await self._resume()
+        if not authenticated:
+            # Browsers may have been waiting on "starting" all this while.
+            self._broadcast_status()
+        return authenticated
+
+    async def _resume(self):
+        """Try the cached token. Returns True if it still works."""
         creds = await json_load(config.CREDFILE)
         if not creds:
             _LOGGER.info("no token file - waiting for sign-in via the UI")
@@ -491,6 +512,7 @@ class Monitor:
     async def stop(self):
         """Cancel the poll loop and any description still in flight."""
         self._closing = True
+        self.library.stop()
         tasks = [
             task
             for task in (
