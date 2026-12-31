@@ -4262,6 +4262,7 @@ function setupNtfy() {
     // picking "2 hours" means whatever was chosen before.
     if (state.ntfy && state.ntfy.paused) setNtfy(pauseRequest());
   });
+  setupWebPush();
 }
 
 function pauseRequest() {
@@ -4308,6 +4309,7 @@ function renderNtfy() {
   clearTimeout(ntfyTimer);
   ntfyTimer = null;
   el("ntfy-group").hidden = !(info && info.configured);
+  renderWebPush();
   const paused = Boolean(info && info.configured && info.paused);
   el("ntfy-paused").hidden = !paused;
   el("ntfy-on").checked = !paused;
@@ -4332,6 +4334,105 @@ function renderNtfy() {
       state.ntfy = { ...info, paused: false, until: null };
       renderNtfy();
     }, Math.max(0, left) + 1000);
+  }
+}
+
+// --------------------------------------------------------------- web push
+
+function webPushSupported() {
+  return (
+    "serviceWorker" in navigator &&
+    "PushManager" in window &&
+    "Notification" in window &&
+    window.isSecureContext
+  );
+}
+
+function urlBase64ToUint8Array(base64String) {
+  const padding = "=".repeat((4 - (base64String.length % 4)) % 4);
+  const base64 = (base64String + padding).replace(/-/g, "+").replace(/_/g, "/");
+  const raw = atob(base64);
+  const output = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) output[i] = raw.charCodeAt(i);
+  return output;
+}
+
+function setupWebPush() {
+  const box = el("webpush-on");
+  if (!box) return;
+  box.addEventListener("change", async () => {
+    if (!webPushSupported()) return;
+    box.disabled = true;
+    try {
+      if (box.checked) {
+        if (Notification.permission !== "granted") {
+          const answer = await Notification.requestPermission();
+          if (answer !== "granted") {
+            box.checked = false;
+            showMessage(
+              "Notifications are blocked",
+              "Allow notifications for this site in the browser's settings."
+            );
+            return;
+          }
+        }
+        const keyResp = await apiFetch("/api/push/key");
+        if (!keyResp.ok) throw new Error(`${keyResp.status} ${keyResp.statusText}`);
+        const keyData = await keyResp.json();
+        if (!keyData.publicKey) {
+          box.checked = false;
+          showMessage("Push unavailable", "Web Push VAPID keys are not configured.");
+          return;
+        }
+        const reg = await navigator.serviceWorker.register("/sw.js");
+        await navigator.serviceWorker.ready;
+        let sub = await reg.pushManager.getSubscription();
+        if (!sub) {
+          sub = await reg.pushManager.subscribe({
+            userVisibleOnly: true,
+            applicationServerKey: urlBase64ToUint8Array(keyData.publicKey),
+          });
+        }
+        const resp = await apiFetch("/api/push/subscribe", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(sub.toJSON()),
+        });
+        if (!resp.ok) throw new Error(`${resp.status} ${resp.statusText}`);
+      } else {
+        const reg = await navigator.serviceWorker.getRegistration("/sw.js");
+        const sub = reg ? await reg.pushManager.getSubscription() : null;
+        if (sub) {
+          await apiFetch("/api/push/subscribe", {
+            method: "DELETE",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ endpoint: sub.endpoint }),
+          });
+          await sub.unsubscribe();
+        }
+      }
+    } catch (err) {
+      box.checked = !box.checked;
+      showMessage("Could not update device notifications", String(err.message || err));
+    } finally {
+      box.disabled = false;
+    }
+  });
+}
+
+async function renderWebPush() {
+  const row = el("webpush-row");
+  const box = el("webpush-on");
+  if (!row || !box) return;
+  const enabled = Boolean(state.ntfy && state.ntfy.webpush && webPushSupported());
+  row.hidden = !enabled;
+  if (!enabled) return;
+  try {
+    const reg = await navigator.serviceWorker.getRegistration("/sw.js");
+    const sub = reg ? await reg.pushManager.getSubscription() : null;
+    box.checked = Boolean(sub) && Notification.permission === "granted";
+  } catch {
+    box.checked = false;
   }
 }
 

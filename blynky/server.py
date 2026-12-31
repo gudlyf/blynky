@@ -26,6 +26,7 @@ from . import (
     rules,
     settings,
     vision,
+    webpush,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -658,10 +659,52 @@ async def notify_rules(request):
     return web.json_response(
         {
             "status": "ok",
-            "configured": bool(config.NTFY_URL),
+            "configured": notify.configured(),
             "cameras": rules.view(monitor.rule_cameras()),
         }
     )
+
+
+async def service_worker(request):
+    """Serve the Web Push service worker from the root scope."""
+    del request
+    path = STATIC_DIR / "sw.js"
+    return web.FileResponse(
+        path,
+        headers={
+            "Content-Type": "application/javascript",
+            "Service-Worker-Allowed": "/",
+        },
+    )
+
+
+async def push_key(request):
+    """Return the server's VAPID public key when Web Push is configured."""
+    del request
+    return web.json_response(
+        {
+            "configured": webpush.configured(),
+            "publicKey": config.VAPID_PUBLIC_KEY if webpush.configured() else "",
+        }
+    )
+
+
+async def push_subscribe(request):
+    """Save or remove a browser Web Push subscription."""
+    if not webpush.configured():
+        return web.json_response(
+            {"status": "error", "message": "Web Push is not configured."},
+            status=404,
+        )
+    body = await _json_object(request)
+    if request.method == "DELETE":
+        await webpush.unsubscribe(body.get("endpoint"))
+        return web.json_response({"status": "ok"})
+    try:
+        await webpush.subscribe(body)
+    except ValueError as error:
+        raise web.HTTPBadRequest(reason=str(error)) from error
+    return web.json_response({"status": "ok"})
 
 
 async def email_settings(request):
@@ -891,6 +934,10 @@ def create_app(monitor, gate=None):
     app.router.add_post("/api/ntfy", ntfy)
     app.router.add_get("/api/notify/rules", notify_rules)
     app.router.add_post("/api/notify/rules", notify_rules)
+    app.router.add_get("/api/push/key", push_key)
+    app.router.add_post("/api/push/subscribe", push_subscribe)
+    app.router.add_delete("/api/push/subscribe", push_subscribe)
+    app.router.add_get("/sw.js", service_worker)
     app.router.add_get("/api/email", email_settings)
     app.router.add_post("/api/email", email_settings)
     app.router.add_get("/api/settings", settings_screen)

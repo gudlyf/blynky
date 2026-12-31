@@ -10,6 +10,7 @@ dependencies = [
     "aiofiles>=25.1.0",
     "python-slugify>=9.2.0",
     "python-dotenv>=1.2.4",
+    "pywebpush>=2.5.0",
 ]
 
 [dependency-groups]

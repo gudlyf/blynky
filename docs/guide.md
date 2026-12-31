@@ -885,6 +885,39 @@ Bearer token with every notification. A `user:password@` in `NTFY_URL` also
 works, but it is then part of an address that can end up in logs and
 settings.
 
+### Web Push (browser and PWA)
+
+To receive background notifications directly in a browser or installed PWA
+(including on Android) without running ntfy, set `VAPID_PUBLIC_KEY` and
+`VAPID_PRIVATE_KEY` (and optionally `VAPID_SUBJECT`, such as
+`mailto:you@example.com`). Generate a pair with:
+
+```bash
+uv run python -c "import base64; from cryptography.hazmat.primitives import serialization; from py_vapid import Vapid; v=Vapid(); v.generate_keys(); print('VAPID_PUBLIC_KEY='+base64.urlsafe_b64encode(v.public_key.public_bytes(serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint)).rstrip(b'=').decode()); print('VAPID_PRIVATE_KEY='+base64.urlsafe_b64encode(v.private_key.private_numbers().private_value.to_bytes(32,'big')).rstrip(b'=').decode())"
+```
+
+Web Push requires a secure context (HTTPS, such as `tailscale serve` or a
+reverse proxy, or `http://127.0.0.1`). Once both keys are configured, a
+**Notify this device** switch appears under **Push notifications** in the
+settings menu on each browser that supports Push. Toggling it on asks for
+notification permission and registers this device (stored in
+`DATA_DIR/webpush.json`).
+
+Web Push shares the same pause switch, per-camera notification rules, quiet
+hours, snooze, cooldown, incident grouping and known-people filtering as ntfy.
+`NTFY_PRIORITY` and `NTFY_KNOWN_PRIORITY` map to the Web Push `Urgency` header
+(`<= 2` `low` and silent, `3` `normal`, `>= 4` `high`). The existing **Desktop
+alerts** toggle is unchanged.
+
+**On Android**, the default battery settings for Chrome (**Allow background
+usage** on, **Optimized**) are usually enough — leave them alone unless you
+actually see notifications being delayed until you open Chrome or the Blynky
+app. If that happens, confirm **Allow background usage** is on under
+**Settings → Apps → Chrome → App battery usage**; on devices that throttle
+background apps aggressively while idle, you can also try **Unrestricted**
+(tap the words **Allow background usage** on Android 14+, or **Battery →
+Unrestricted** on Samsung).
+
 ## Known people
 
 Open a capture in the library, and if it has a person in it the viewer asks

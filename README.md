@@ -208,6 +208,9 @@ Most of them can also be changed in the browser, under **Server settings…** in
 | `NTFY_TIMEOUT` | `15` | Seconds before giving up on reaching the ntfy server |
 | `NTFY_TOKEN` | unset | Access token for an ntfy server that requires one, sent as a Bearer token. See [Running your own ntfy server](docs/guide.md#running-your-own-ntfy-server) |
 | `BLYNKY_URL` | unset | Address your phone reaches Blynky at, such as `https://blynky.your-tailnet.ts.net`. When set, tapping a notification opens that capture. See [Security](#security) |
+| `VAPID_PUBLIC_KEY` | unset | Optional Web Push VAPID public key. Set with `VAPID_PRIVATE_KEY` to enable direct browser/PWA notifications without ntfy. See [Web Push](docs/guide.md#web-push-browser-and-pwa) |
+| `VAPID_PRIVATE_KEY` | unset | Optional Web Push VAPID private key (base64url raw 32-byte key) |
+| `VAPID_SUBJECT` | unset | Optional contact URI for Web Push VAPID claims, such as `mailto:you@example.com` |
 | `IDENTIFY` | `1` | Guess who a person is, once people have been tagged |
 | `IDENTIFY_MIN_CONFIDENCE` | `high` | Least confidence that counts as a match (`low`, `medium`, `high`). Each person's own setting in **Known people** beats it |
 | `IDENTIFY_CAMERA_CONFIDENCE` | empty | The same for particular cameras, such as `Back Yard=medium`, comma separated |
